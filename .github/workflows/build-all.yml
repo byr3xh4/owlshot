@@ -1,0 +1,104 @@
+name: build-all
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-all-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (CMake + Ninja, Release, warnings as errors)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      # Hosted runners have no GPU / desktop session / OCR language packs,
+      # so some checks may fail there: reported, not blocking.
+      - name: Selftest
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          foreach ($m in 'core','ui','overlay','ocr','video') {
+            Write-Host "=== selftest $m ==="
+            & .\build\Owlshot.exe --selftest $m | Out-String | Write-Host
+            Write-Host "exit code: $LASTEXITCODE"
+          }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build\Owlshot.exe dist\Owlshot.exe
+          Compress-Archive -Path dist\Owlshot.exe -DestinationPath dist\Owlshot-v1.0.0-win-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owlshot-windows
+          path: windows/dist/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Build universal (arm64 + x86_64), self-test and package DMG
+        run: bash scripts/build_app.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owlshot-macos
+          path: macos/build/Owlshot-macOS.dmg
+          if-no-files-found: error
+
+  release:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: ls -la dist
+
+      - name: Publish GitHub Release v1.0.0 (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Owlshot v1.0.0
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/Owlshot.exe
+            dist/Owlshot-v1.0.0-win-x64.zip
+            dist/Owlshot-macOS.dmg

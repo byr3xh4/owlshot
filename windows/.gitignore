@@ -1,0 +1,21 @@
+# Build output (CMake / MSBuild / Ninja)
+build/
+out/
+[Dd]ebug/
+[Rr]elease/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.res
+*.tlog
+*.log
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Local Claude settings
+.claude/settings.local.json

@@ -1,0 +1,5 @@
+/* Owlshot: Info.plist strings (TR). Keep keys and order in step with en.lproj. */
+"CFBundleDisplayName" = "Owlshot";
+"NSScreenCaptureUsageDescription" = "Owlshot; ekran görüntüsü almak, metin okumak (OCR), renk seçmek ve ekranınızı kaydetmek için Ekran Kaydı iznine ihtiyaç duyar.";
+"NSMicrophoneUsageDescription" = "Owlshot mikrofonu yalnızca bir ekran kaydı için Mikrofonu Dahil Et seçeneğini açtığınızda kullanır.";
+"NSAccessibilityUsageDescription" = "Owlshot genel klavye kısayolları için Erişilebilirlik iznini kullanır.";

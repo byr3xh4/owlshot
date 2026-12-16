@@ -1,0 +1,5 @@
+/* Owlshot: Info.plist strings (EN). Keep keys and order in step with tr.lproj. */
+"CFBundleDisplayName" = "Owlshot";
+"NSScreenCaptureUsageDescription" = "Owlshot needs Screen Recording access to take screenshots, read text (OCR), pick colors and record your screen.";
+"NSMicrophoneUsageDescription" = "Owlshot uses the microphone only when you turn on Include Microphone for a screen recording.";
+"NSAccessibilityUsageDescription" = "Owlshot uses Accessibility access for its global keyboard shortcuts.";

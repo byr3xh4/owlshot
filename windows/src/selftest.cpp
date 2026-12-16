@@ -1,0 +1,406 @@
+#include "selftest.h"
+#include "app.h"
+#include "config.h"
+#include "gfx.h"
+#include "hotkeys.h"
+#include "image_utils.h"
+#include "localization.h"
+#include "main_window.h"
+#include "ocr_editor_window.h"
+#include "ocr_engine.h"
+#include "overlay_window.h"
+#include "pin_window.h"
+#include "recorder.h"
+#include "recording_bar.h"
+#include "recording_frame.h"
+#include "tray.h"
+#include "video_preview_window.h"
+
+#include <psapi.h>
+#include <shlwapi.h>
+#include <shobjidl.h>
+#include <cwchar>
+#include <cwctype>
+#include <memory>
+#include <string>
+
+namespace {
+
+std::wstring g_log;
+bool g_ok = true;
+
+void Check(bool pass, const std::wstring& text, bool required = true) {
+    g_log += pass ? L"  ok   " : (required ? L"  FAIL " : L"  warn ");
+    g_log += text;
+    g_log += L"\n";
+    if (!pass && required) g_ok = false;
+}
+
+double PrivateMB() {
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+    return static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+}
+
+// Runs this thread's queue for `ms`. WM_APP_OCR is taken here (the host would copy / toast it).
+std::unique_ptr<OcrResult> g_ocr;
+void Pump(DWORD ms) {
+    const ULONGLONG end = GetTickCount64() + ms;
+    for (;;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_APP_OCR) {
+                g_ocr = Ocr_Take(msg.lParam);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (GetTickCount64() >= end) return;
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
+    }
+}
+
+HWND FindOwn(const wchar_t* cls) {
+    struct Ctx { const wchar_t* cls; HWND found; } ctx{ cls, nullptr };
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND h, LPARAM p) -> BOOL {
+        auto* c = reinterpret_cast<Ctx*>(p);
+        wchar_t name[64];
+        if (GetClassNameW(h, name, 64) && wcscmp(name, c->cls) == 0) {
+            c->found = h;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return ctx.found;
+}
+
+// Paints a hidden window of ours in EN and TR with the text audit on; `refresh` re-lays it out for the language.
+bool PaintBothLanguages(const wchar_t* cls, void (*refresh)(), std::wstring& overflowLog) {
+    HWND h = FindOwn(cls);
+    if (!h) return false;
+    int overflow = 0;
+    gfx::SetTextAudit(&overflow, &overflowLog);
+    const Lang saved = g_lang.load();
+    for (Lang l : { Lang::EN, Lang::TR }) {
+        g_lang.store(l);
+        if (refresh) refresh();
+        SendMessageW(h, WM_PAINT, 0, 0);
+    }
+    g_lang.store(saved);
+    if (refresh) refresh();
+    gfx::SetTextAudit(nullptr, nullptr);
+    return overflow == 0;
+}
+
+// After a module closes: graphics factories must be gone; private memory is polled until it is back under
+// `limitMB` (the CPU rasterizer frees its caches shortly after the last frame). limitMB <= 0: report only.
+void Released(const wchar_t* what, double limitMB = 0.0) {
+    App_TrimMemory();
+    const ULONGLONG t0 = GetTickCount64();
+    double mb = PrivateMB();
+    while (limitMB > 0.0 && mb >= limitMB && GetTickCount64() - t0 < 4000) {
+        Pump(25);
+        App_TrimMemory();
+        mb = PrivateMB();
+    }
+    wchar_t buf[200];
+    swprintf_s(buf, L"%s released: graphics factories %s, private %.1f MB after %llu ms", what,
+               gfx::Alive() ? L"ALIVE" : L"dropped", mb, GetTickCount64() - t0);
+    Check(!gfx::Alive(), buf);
+    if (limitMB > 0.0) {
+        swprintf_s(buf, L"private memory back under %.0f MB", limitMB);
+        Check(mb < limitMB, buf);
+    }
+}
+
+// ---------------------------------------------------------------- core
+
+void TestCore(bool otherInstance) {
+    // config.ini round-trip in a temp file (the user's config is never written).
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    wchar_t ini[MAX_PATH];
+    swprintf_s(ini, L"%sowlshot-selftest-%lu.ini", tmp, GetCurrentProcessId());
+    const Config saved = Cfg();
+    const Lang savedLang = g_lang.load();
+    Config want = saved;
+    want.language = Lang::TR;
+    want.savePath = L"C:\\Owlshot Selftest\\Çıktı ğüşöİ";
+    want.autoCopy = !saved.autoCopy;
+    want.includeMic = !saved.includeMic;
+    want.systemAudio = !saved.systemAudio;
+    want.startWithWindows = !saved.startWithWindows;
+    want.hotkeys[0] = Hotkey{ MOD_CONTROL | MOD_ALT, VK_F9 };
+    Config_UsePath(ini);
+    Cfg() = want;
+    const bool saveOk = Config_Save();
+    Cfg() = Config{};
+    Config_Load();
+    const Config& got = Cfg();
+    bool same = got.language == want.language && got.savePath == want.savePath && got.autoCopy == want.autoCopy &&
+                got.includeMic == want.includeMic && got.systemAudio == want.systemAudio &&
+                got.startWithWindows == want.startWithWindows;
+    for (int i = 0; i < kHotkeyCount; ++i) same &= got.hotkeys[i] == want.hotkeys[i];
+    Check(saveOk && same, L"config.ini write + read round-trip (Unicode path, all fields, temp file)");
+    DeleteFileW(ini);
+    Config_UsePath(L"");
+    Cfg() = saved;
+    g_lang.store(savedLang);
+
+    // Hotkeys: the configured set is valid, unique and survives the ini text form.
+    bool valid = true, unique = true, text = true;
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        const Hotkey& hk = saved.hotkeys[i];
+        if (!hk.Valid()) { valid = false; continue; }
+        Hotkey back;
+        text &= Hotkey_Parse(Hotkey_ToIni(hk), back) && back == hk;
+        for (int j = i + 1; j < kHotkeyCount; ++j) unique &= !(saved.hotkeys[j] == hk);
+    }
+    Check(valid && unique && text, L"configured hotkeys valid, unique, ini text round-trip");
+    const bool reg = RegisterHotKey(App_Host(), 0xBFF0, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F24) != FALSE;
+    if (reg) UnregisterHotKey(App_Host(), 0xBFF0);
+    Check(reg, L"RegisterHotKey / UnregisterHotKey");
+    if (otherInstance) {
+        Check(true, L"full hotkey install skipped: a running Owlshot owns the shortcuts");
+    } else {
+        const std::wstring failed = Hotkeys_Install(App_Host());
+        Hotkeys_Uninstall();
+        Check(failed.empty(), L"Hotkeys_Install binds every configured shortcut" + (failed.empty() ? L"" : L" (failed: " + failed + L")"));
+    }
+
+    // Shell identity: process AUMID + Start Menu shortcut written by the normal app start.
+    SetCurrentProcessExplicitAppUserModelID(kAppUserModelId);
+    PWSTR id = nullptr;
+    const bool aumidOk = SUCCEEDED(GetCurrentProcessExplicitAppUserModelID(&id)) && id && wcscmp(id, kAppUserModelId) == 0;
+    CoTaskMemFree(id);
+    Check(aumidOk, std::wstring(L"process AppUserModelID = ") + kAppUserModelId);
+    std::wstring lnkId, lnkTarget;
+    if (!Config_ReadShortcut(lnkId, lnkTarget)) {
+        Check(false, L"Start Menu shortcut missing (created on the first normal start)", false);
+    } else {
+        Check(lnkId == kAppUserModelId, L"Start Menu shortcut AUMID = " + (lnkId.empty() ? std::wstring(L"<none>") : lnkId));
+        Check(PathFileExistsW(lnkTarget.c_str()) != FALSE, L"Start Menu shortcut target exists: " + lnkTarget);
+    }
+
+    // Tray: icons from the embedded resource, add + remove the notification icon.
+    Check(App_Icon(false) && App_Icon(true), L"tray / window icons loaded from resource 1");
+    const bool tray = Tray_Create(App_Host());
+    Tray_Destroy();
+    Check(tray, L"tray icon add + remove (Shell_NotifyIcon)");
+}
+
+// ---------------------------------------------------------------- ui
+
+void TestUi() {
+    std::wstring log;
+    const ULONGLONG t0 = GetTickCount64();
+    const bool ok = MainWindow_SelfTest(log);
+    g_log += log;
+    if (!ok) g_ok = false;
+    wchar_t buf[64];
+    swprintf_s(buf, L"layout pass took %llu ms", GetTickCount64() - t0);
+    Check(true, buf);
+    Released(L"main window", 10.0);
+}
+
+// ---------------------------------------------------------------- overlay
+
+void TestOverlay() {
+    std::wstring log;
+    Image shot;
+    const bool ok = Overlay_SelfTest(log, shot);
+    g_log += log;
+    if (!ok) g_ok = false;
+    Pump(50);  // WM_APP_OVERLAY_DONE
+
+    if (shot.Empty()) {
+        Check(false, L"pin-to-screen skipped: no annotated export");
+    } else {
+        const bool created = Pin_Create(shot, -32000, -32000);
+        HWND pin = FindOwn(L"Owlshot.Pin");
+        Check(created && pin && !IsWindowVisible(pin), L"pin window created hidden from the annotated export");
+        Pin_CloseAll();
+        Pump(20);
+        Check(FindOwn(L"Owlshot.Pin") == nullptr, L"pin closed and freed");
+    }
+    Released(L"overlay + pin");
+}
+
+// ---------------------------------------------------------------- ocr
+
+Image RenderText(const wchar_t* text) {
+    Image img;
+    img.w = 720;
+    img.h = 140;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = img.w;
+    bi.bmiHeader.biHeight = -img.h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib) {
+        DeleteDC(dc);
+        return Image{};
+    }
+    HGDIOBJ oldBmp = SelectObject(dc, dib);
+    RECT r{ 0, 0, img.w, img.h };
+    FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+    HFONT font = CreateFontW(-64, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(0, 0, 0));
+    DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    GdiFlush();
+    img.px.assign(static_cast<const uint32_t*>(bits), static_cast<const uint32_t*>(bits) + static_cast<size_t>(img.w) * img.h);
+    for (uint32_t& p : img.px) p |= 0xFF000000u;
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldBmp);
+    DeleteObject(font);
+    DeleteObject(dib);
+    DeleteDC(dc);
+    return img;
+}
+
+void TestOcr() {
+    g_ocr.reset();
+    const bool started = Ocr_Start(RenderText(L"OWLSHOT 2026"), OcrTarget::Editor);
+    Check(started, L"OCR worker process started");
+    const ULONGLONG end = GetTickCount64() + 10000;
+    while (started && !g_ocr && GetTickCount64() < end) Pump(20);
+    std::wstring text = g_ocr ? g_ocr->text : L"";
+    std::wstring upper = text;
+    for (wchar_t& c : upper) c = static_cast<wchar_t>(std::towupper(c));
+    Check(g_ocr && g_ocr->engineOk, L"Windows.Media.Ocr recognizer available");
+    Check(upper.find(L"OWLSHOT") != std::wstring::npos, L"recognized \"OWLSHOT 2026\" -> \"" + text + L"\"");
+    g_ocr.reset();
+    Ocr_Join();
+
+    OcrEditor_Show(text.empty() ? L"Owlshot" : text);
+    Check(OcrEditor_IsOpen() && FindOwn(L"Owlshot.OcrEditor") && !IsWindowVisible(FindOwn(L"Owlshot.OcrEditor")),
+          L"OCR editor created hidden");
+    std::wstring overflow;
+    Check(PaintBothLanguages(L"Owlshot.OcrEditor", &OcrEditor_Refresh, overflow), L"OCR editor painted EN + TR, all text fits");
+    g_log += overflow;
+    OcrEditor_Close();
+    Pump(20);
+    Check(!OcrEditor_IsOpen(), L"OCR editor closed");
+    Released(L"OCR");
+}
+
+// ---------------------------------------------------------------- video
+
+void TestVideo() {
+    std::wstring log;
+    const bool ok = Recorder_SelfTest(log);
+    g_log += log;
+    if (!ok) g_ok = false;
+
+    const int cx = GetSystemMetrics(SM_CXSCREEN) / 2, cy = GetSystemMetrics(SM_CYSCREEN) / 2;
+    const RECT region{ cx - 320, cy - 180, cx + 320, cy + 180 };
+    RecFrame_Show(region);
+    HWND strip = FindOwn(L"Owlshot.RecFrame");
+    Check(strip && !IsWindowVisible(strip), L"recording frame strips created hidden");
+    RecFrame_Hide();
+    Check(FindOwn(L"Owlshot.RecFrame") == nullptr, L"recording frame freed");
+
+    RecBar_Show(region);
+    Check(RecBar_IsOpen() && FindOwn(L"Owlshot.RecBar") && !IsWindowVisible(FindOwn(L"Owlshot.RecBar")),
+          L"recording pill created hidden");
+    {
+        int overflow = 0;
+        std::wstring olog;
+        gfx::SetTextAudit(&overflow, &olog);
+        const Lang saved = g_lang.load();
+        for (Lang l : { Lang::EN, Lang::TR }) {
+            g_lang.store(l);
+            RecBar_Refresh();
+        }
+        g_lang.store(saved);
+        gfx::SetTextAudit(nullptr, nullptr);
+        Check(overflow == 0, L"recording pill rendered EN + TR, all text fits");
+        g_log += olog;
+    }
+    RecBar_Hide();
+    Check(!RecBar_IsOpen(), L"recording pill closed");
+
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring mp4 = std::wstring(tmp) + L"owlshot-selftest-missing.mp4";
+    Preview_Show(mp4, 1280, 720);
+    HWND pv = FindOwn(L"Owlshot.VideoPreview");
+    Check(Preview_IsOpen() && pv && !IsWindowVisible(pv), L"video preview created hidden (Media Engine, missing file -> error state)");
+    std::wstring overflow;
+    Check(PaintBothLanguages(L"Owlshot.VideoPreview", &Preview_Refresh, overflow), L"video preview painted EN + TR, all text fits");
+    g_log += overflow;
+    Preview_Close();
+    Pump(20);
+    Check(!Preview_IsOpen(), L"video preview closed");
+    Released(L"video");  // D3D11 hardware device + MF keep driver memory (documented ~12 MB in the app)
+}
+
+void Write(const std::wstring& text) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    const DWORD type = out && out != INVALID_HANDLE_VALUE ? GetFileType(out) : FILE_TYPE_UNKNOWN;
+    if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+        std::string utf8(static_cast<size_t>(n), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), n, nullptr, nullptr);
+        DWORD written = 0;
+        WriteFile(out, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+        return;
+    }
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        HANDLE con = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (con != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteConsoleW(con, text.c_str(), static_cast<DWORD>(text.size()), &written, nullptr);
+            CloseHandle(con);
+        }
+        FreeConsole();
+    }
+}
+
+} // namespace
+
+int SelfTest_Run(const wchar_t* module, bool otherInstance) {
+    struct Mod { const wchar_t* name; void (*run)(bool); };
+    static const Mod kMods[] = {
+        { L"core",    [](bool other) { TestCore(other); } },
+        { L"ui",      [](bool) { TestUi(); } },
+        { L"overlay", [](bool) { TestOverlay(); } },
+        { L"ocr",     [](bool) { TestOcr(); } },
+        { L"video",   [](bool) { TestVideo(); } },
+    };
+    const bool all = module && _wcsicmp(module, L"all") == 0;
+    bool any = false;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    for (const Mod& m : kMods) {
+        if (!all && (!module || _wcsicmp(module, m.name) != 0)) continue;
+        any = true;
+        const bool before = g_ok;
+        g_ok = true;
+        g_log += std::wstring(L"[") + m.name + L"]\n";
+        QueryPerformanceCounter(&t0);
+        m.run(otherInstance);
+        QueryPerformanceCounter(&t1);
+        wchar_t buf[96];
+        swprintf_s(buf, L"=> %s %s (%.0f ms)\n\n", m.name, g_ok ? L"PASS" : L"FAIL",
+                   static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart));
+        g_log += buf;
+        g_ok = g_ok && before;
+    }
+    if (!any) {
+        Write(L"usage: Owlshot.exe --selftest <core|ui|overlay|ocr|video|all>\n");
+        return 2;
+    }
+    g_log += g_ok ? L"SELFTEST PASS\n" : L"SELFTEST FAIL\n";
+    Write(g_log);
+    return g_ok ? 0 : 1;
+}
