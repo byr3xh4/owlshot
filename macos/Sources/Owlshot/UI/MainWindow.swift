@@ -1,19 +1,18 @@
 import AppKit
 
-/// Compact charcoal main window: a left sidebar (owl, Capture / Settings / Guide) and the selected page on the right.
+/// Compact charcoal main window: a left sidebar (owl, Capture / Settings) and the selected page on the right.
 /// Capture holds the four quick-action cards with their shortcut pickers; Settings the output folder, clipboard,
-/// frame rate, audio and Launch at Login; Guide a friendly, scrollable tour of every tool.
+/// frame rate, audio and Launch at Login.
 /// Laid out by hand from the measured strings, so nothing is cut or overlaps in either language.
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     enum Page: Int, CaseIterable {
-        case capture, settings, guide
+        case capture, settings
 
         var title: S {
             switch self {
             case .capture: return .navCapture
             case .settings: return .navSettings
-            case .guide: return .navGuide
             }
         }
 
@@ -21,26 +20,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             switch self {
             case .capture: return "crop"
             case .settings: return "gearshape"
-            case .guide: return "info.circle"
             }
         }
     }
-
-    /// Guide sections: SF Symbol, title, body and the shortcuts shown as chips (live from the config).
-    struct GuideSection {
-        let symbol: String
-        let title: S
-        let body: S
-        let keys: [HotkeyAction]
-    }
-
-    static let guideSections: [GuideSection] = [
-        GuideSection(symbol: "camera.viewfinder", title: .guide1Title, body: .guide1Body, keys: [.captureRegion, .captureFullscreen]),
-        GuideSection(symbol: "scribble", title: .guide2Title, body: .guide2Body, keys: []),
-        GuideSection(symbol: "text.viewfinder", title: .guide3Title, body: .guide3Body, keys: [.ocrCapture]),
-        GuideSection(symbol: "record.circle", title: .guide4Title, body: .guide4Body, keys: [.recordVideo]),
-        GuideSection(symbol: "keyboard", title: .guide5Title, body: .guide5Body, keys: []),
-    ]
 
     let window: NSWindow
     let root: FlippedView
@@ -91,7 +73,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// Switches the right-hand content to `page` (sidebar click, menu bar Guide item, first launch).
+    /// Switches the right-hand content to `page` (sidebar click).
     func select(_ page: Page) {
         guard page != self.page else { return }
         if recorder.isRecording {
@@ -155,23 +137,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let rows = makeRows(config)
         let rowsNeed = rows.map { $0.need }.max() ?? 0
 
-        // Guide page: intro line and the widest shortcut chip.
-        let guideNeed = pad * 2 + L(.guideSub).width(Theme.font(12.5)) + 4
-
         let contentWidth = ceil(max(MainWindowController.minContentWidth, headerNeed, pad * 2 + cardWidthNeed * 2 + gap,
-                                    pad * 2 + rowsNeed, footerNeed, guideNeed))
+                                    pad * 2 + rowsNeed, footerNeed))
 
-        // Build every page (the window height fits Capture and Settings; the Guide scrolls when taller).
+        // Build every page (the window height fits both).
         let capture = buildCapturePage(width: contentWidth, config: config, failed: failed, chipWidth: chipWidth,
                                        hint: hint, reset: reset)
         let settings = buildSettingsPage(width: contentWidth, rows: rows)
-        let guide = buildGuidePage(width: contentWidth, config: config)
         let headerHeight = MainWindowController.headerHeight
         let contentHeight = max(capture.frame.height, settings.frame.height, 420)
         let width = sidebarWidth + contentWidth
         let height = ceil(headerHeight + contentHeight)
 
-        pageView = [capture, settings, guide][page.rawValue]
+        pageView = [capture, settings][page.rawValue]
         buildSidebar(width: sidebarWidth, height: height)
 
         pageTitle.setFrameOrigin(NSPoint(x: sidebarWidth + pad, y: 28 - pageTitle.frame.height / 2))
@@ -263,85 +241,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         y += rowY + 18
         view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
         return view
-    }
-
-    /// Guide: friendly section cards, [coral disc] title / wrapped body / shortcut chips. Each card's height follows
-    /// its measured body text, so nothing is cut in either language.
-    private func buildGuidePage(width: CGFloat, config: AppConfig) -> FlippedView {
-        let pad = MainWindowController.pad, gap = MainWindowController.gap
-        let view = FlippedView()
-        let intro = UIFactory.label(L(.guideSub), font: Theme.font(12.5), color: Theme.textDim)
-        intro.setFrameOrigin(NSPoint(x: pad + 2, y: 4))
-        view.addSubview(intro)
-        var y = intro.frame.maxY + 14
-
-        let cardWidth = width - pad * 2
-        let textX: CGFloat = 72
-        let textWidth = cardWidth - textX - 16
-        let bodyFont = Theme.font(13)
-        for section in MainWindowController.guideSections {
-            let card = RoundedBox(frame: NSRect(x: pad, y: y, width: cardWidth, height: 10), fill: Theme.surface, radius: 12)
-
-            let disc = RoundedBox(frame: NSRect(x: 16, y: 16, width: 42, height: 42), fill: Theme.coral.withAlphaComponent(0.14),
-                                  stroke: nil, radius: 21)
-            if let symbol = UIFactory.symbol(section.symbol, size: 18, color: Theme.coral) {
-                let image = NSImageView(image: symbol)
-                image.frame = disc.bounds
-                image.imageScaling = .scaleNone
-                disc.addSubview(image)
-            }
-            card.addSubview(disc)
-
-            let title = UIFactory.label(L(section.title), font: Theme.font(14, .semibold))
-            title.setFrameOrigin(NSPoint(x: textX, y: 16))
-            card.addSubview(title)
-
-            let bodyText = L(section.body)
-            let bodyHeight = ceil((bodyText as NSString).boundingRect(with: NSSize(width: textWidth - 6, height: 2000),
-                                                                      options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                                      attributes: [.font: bodyFont]).height) + 4
-            let body = NSTextField(wrappingLabelWithString: bodyText)
-            body.font = bodyFont
-            body.textColor = Theme.textDim
-            body.identifier = LayoutAudit.mayTruncate   // wraps; its height is measured above
-            body.frame = NSRect(x: textX, y: title.frame.maxY + 4, width: textWidth, height: bodyHeight)
-            card.addSubview(body)
-
-            var bottom = body.frame.maxY
-            var chipX = textX, chipY = body.frame.maxY + 10
-            for action in section.keys {
-                let chip = makeGuideChip(L(action.title), config.hotkey(action).display)
-                if chipX > textX && chipX + chip.frame.width > textX + textWidth {
-                    chipX = textX
-                    chipY += chip.frame.height + 8
-                }
-                chip.setFrameOrigin(NSPoint(x: chipX, y: chipY))
-                card.addSubview(chip)
-                chipX += chip.frame.width + 10
-                bottom = chip.frame.maxY
-            }
-            card.setFrameSize(NSSize(width: cardWidth, height: ceil(max(bottom, disc.frame.maxY) + 16)))
-            view.addSubview(card)
-            y = card.frame.maxY + gap
-        }
-        view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y + 6))
-        return view
-    }
-
-    private func makeGuideChip(_ label: String, _ key: String) -> RoundedBox {
-        let text = UIFactory.label(label, font: Theme.font(12), color: Theme.textDim)
-        let keyLabel = UIFactory.label(key, font: Theme.mono(12, .semibold))
-        let cap = RoundedBox(frame: NSRect(x: 0, y: 0, width: keyLabel.frame.width + 16, height: 22),
-                             fill: Theme.surfaceHi, stroke: Theme.border, radius: 5)
-        keyLabel.setFrameOrigin(NSPoint(x: 8, y: (22 - keyLabel.frame.height) / 2))
-        cap.addSubview(keyLabel)
-        let chip = RoundedBox(frame: NSRect(x: 0, y: 0, width: 12 + text.frame.width + 8 + cap.frame.width + 5, height: 30),
-                              fill: Theme.bg, stroke: Theme.border, radius: 8)
-        text.setFrameOrigin(NSPoint(x: 12, y: (30 - text.frame.height) / 2))
-        cap.setFrameOrigin(NSPoint(x: text.frame.maxX + 8, y: 4))
-        chip.addSubview(text)
-        chip.addSubview(cap)
-        return chip
     }
 
     private func addSectionTitle(_ text: String, y: CGFloat, in view: NSView) -> CGFloat {

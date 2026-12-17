@@ -133,7 +133,6 @@ void Execute(AppCmd cmd) {
     case AppCmd::OcrEditor:   BeginOverlay(OverlayMode::OcrEditor); break;
     case AppCmd::ShowMain:    MainWindow_Show(); break;
     case AppCmd::ShowSettings: MainWindow_Show(static_cast<int>(Page::Settings)); break;
-    case AppCmd::ShowGuide:   MainWindow_Show(static_cast<int>(Page::Guide)); break;
     case AppCmd::Exit:        Shutdown(); break;
     case AppCmd::LangEN:      SetLanguage(Lang::EN); break;
     case AppCmd::LangTR:      SetLanguage(Lang::TR); break;
@@ -400,15 +399,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         Tray_Create(g_host);
         ReportHotkeyFailures(Hotkeys_Install(g_host));
 
-        if (!Cfg().guideShown) {  // first launch: open on the friendly Guide page, once
-            Cfg().guideShown = true;
-            Config_Save();
-            MainWindow_Show(static_cast<int>(Page::Guide));
-        } else if (HasArg(L"--tray")) {
-            App_TrimMemory();
-        } else {
-            MainWindow_Show(static_cast<int>(Page::Capture));
-        }
+        if (HasArg(L"--tray")) App_TrimMemory();
+        else MainWindow_Show(static_cast<int>(Page::Capture));
 
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

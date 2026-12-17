@@ -40,13 +40,7 @@ final class AppController: NSObject {
         if config.launchAtLogin != Autostart.isEnabled {
             store.update { $0.launchAtLogin = Autostart.isEnabled }
         }
-        if !config.guideShown {   // first launch: open on the friendly Guide page, once
-            store.update {
-                $0.guideShown = true
-                $0.hasLaunchedBefore = true
-            }
-            showGuide()
-        } else if !config.hasLaunchedBefore {
+        if !config.hasLaunchedBefore {
             store.update { $0.hasLaunchedBefore = true }
             showMain()
         }
@@ -67,7 +61,6 @@ final class AppController: NSObject {
         case .stopRecording: stopRecording()
         case .setLanguage(let lang): setLanguage(lang)
         case .openMain: showMain()
-        case .openGuide: showGuide()
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -112,12 +105,6 @@ final class AppController: NSObject {
         mainWindow?.show()
     }
 
-    /// Main window on the Guide page (menu bar Guide item, first launch).
-    func showGuide() {
-        showMain()
-        mainWindow?.select(.guide)
-    }
-
     // MARK: Settings
 
     func setLanguage(_ lang: Lang) {
@@ -146,7 +133,6 @@ final class AppController: NSObject {
         fresh.language = keep.language
         fresh.launchAtLogin = keep.launchAtLogin
         fresh.hasLaunchedBefore = true
-        fresh.guideShown = true
         store.update { $0 = fresh }
         installHotkeys(report: true)
     }

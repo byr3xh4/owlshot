@@ -8,7 +8,6 @@ final class TrayController: NSObject {
         case stopRecording
         case setLanguage(Lang)
         case openMain
-        case openGuide
         case quit
     }
 
@@ -80,10 +79,6 @@ final class TrayController: NSObject {
         open.target = self
         open.tag = 30
         menu.addItem(open)
-        let guide = NSMenuItem(title: L(.navGuide), action: #selector(menuAction(_:)), keyEquivalent: "")
-        guide.target = self
-        guide.tag = 31
-        menu.addItem(guide)
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: L(.trayExit), action: #selector(menuAction(_:)), keyEquivalent: "q")
@@ -104,7 +99,6 @@ final class TrayController: NSObject {
         case 20: handler(.setLanguage(.en))
         case 21: handler(.setLanguage(.tr))
         case 30: handler(.openMain)
-        case 31: handler(.openGuide)
         case 40: handler(.quit)
         default: break
         }

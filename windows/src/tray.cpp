@@ -20,7 +20,6 @@ enum MenuId : UINT {
     IdLangEN,
     IdLangTR,
     IdSettings,
-    IdGuide,
     IdExit,
 };
 
@@ -134,7 +133,6 @@ void Tray_ShowMenu(HWND owner, POINT pt) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(lang), langLabel.c_str());
     AppendMenuW(menu, MF_STRING, IdSettings, T(S::TraySettings));
-    AppendMenuW(menu, MF_STRING, IdGuide, T(S::NavGuide));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IdExit, T(S::TrayExit));
     SetMenuDefaultItem(menu, IdCapture, FALSE);
@@ -154,7 +152,6 @@ void Tray_ShowMenu(HWND owner, POINT pt) {
     case IdLangEN:   App_Post(AppCmd::LangEN); break;
     case IdLangTR:   App_Post(AppCmd::LangTR); break;
     case IdSettings: App_Post(AppCmd::ShowSettings); break;
-    case IdGuide:    App_Post(AppCmd::ShowGuide); break;
     case IdExit:     App_Post(AppCmd::Exit); break;
     default: break;
     }

@@ -86,7 +86,6 @@ enum SelfTest {
         config.language = .tr
         config.videoFPS = 30
         config.microphone = true
-        config.guideShown = true
         config.saveFolder = dir.path
         config.setHotkey(Hotkey(keyCode: UInt32(kVK_F5), modifiers: 0), for: .ocrCapture)
         store.replace(with: config)
@@ -124,7 +123,7 @@ enum SelfTest {
             let tray = TrayController(hotkeys: AppConfig.defaults.hotkeyMap) { _ in }
             let titles = tray.menu?.items.filter { !$0.isSeparatorItem }.map { $0.title } ?? []
             tray.remove()
-            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == 8 && !titles.contains(""), titles.joined(separator: " | "))
+            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == 7 && !titles.contains(""), titles.joined(separator: " | "))
             let toast = Toast.makeContent(title: L(.toastHotkeyFailTitle),
                                           text: L(.toastHotkeyFailText) + L(.captureRegion) + " (⌃⇧4)", accent: Theme.stop)
             r.audit("core", "toast \(lang.rawValue)", toast)
@@ -167,9 +166,6 @@ enum SelfTest {
                 r.audit("ui", "main window \(lang.rawValue) page \(page)", normal.root)
                 r.audit("ui", "main window \(lang.rawValue) page \(page) content", normal.pageView)
             }
-            r.check("ui", "guide page \(lang.rawValue)", normal.page == .guide
-                        && normal.pageView.subviews.count == MainWindowController.guideSections.count + 1,
-                    "\(MainWindowController.guideSections.count) sections")
             normal.window.close()
         }
     }

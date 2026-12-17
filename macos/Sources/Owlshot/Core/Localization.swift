@@ -46,9 +46,6 @@ enum S: CaseIterable {
     case ocrQuick, ocrEditor, ocrHint, ocrJoin, ocrClean, ocrUpper, ocrLower, ocrCopy, ocrCopiedFmt
     case ocrNoText, ocrNoEngine, ocrBusy, ocrEditorHint, ocrTip
     case statusWindowOpen, quickSettings, ocrQuickSub, ocrEditorSub, pinSub, colorPickerSub, tipMaximize, tipRestore
-    case navGuide, guideSub
-    case guide1Title, guide1Body, guide2Title, guide2Body, guide3Title, guide3Body
-    case guide4Title, guide4Body, guide5Title, guide5Body
     // macOS additions
     case quickActions, captureRegion, captureRegionSub, captureFullscreen, captureFullscreenSub, ocrCapture, ocrCaptureSub
     case toolSelect, toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
@@ -176,23 +173,6 @@ enum S: CaseIterable {
         case .colorPickerSub: return ("Copy the HEX color of any pixel", "Herhangi bir pikselin HEX rengini kopyala")
         case .tipMaximize: return ("Maximize", "Ekranı kapla")
         case .tipRestore: return ("Restore down", "Önceki boyutuna getir")
-        case .navGuide: return ("Guide", "Kılavuz")
-        case .guideSub: return ("A 30-second tour of Owlshot's superpowers", "Owlshot'ın süper güçlerinde 30 saniyelik tur")
-        case .guide1Title: return ("Hoot! Snap anything", "Hu hu! Her şeyi yakala")
-        case .guide1Body: return ("Drag to grab an area or grab the whole screen. Then copy, save or pin it. Easy as a blink.",
-                                  "Bir alanı seçmek için sürükle ya da tüm ekranı yakala. Sonra kopyala, kaydet ya da sabitle. Göz kırpmak kadar kolay.")
-        case .guide2Title: return ("Doodle like a pro", "Usta gibi karala")
-        case .guide2Body: return ("Arrows, boxes, pen, highlighter, text, and pixelate for your secrets. Pick colors and widths in the dock.",
-                                  "Oklar, kutular, kalem, vurgulayıcı, metin ve sırların için pikselleştirme. Renk ve kalınlığı araç çubuğundan seç.")
-        case .guide3Title: return ("Read text from anything", "Her şeyden metin oku")
-        case .guide3Body: return ("Grab text from any area, tidy it up in the OCR Editor, then copy it or save a .txt.",
-                                  "Herhangi bir alandan metni yakala, Düzenlemeli OCR'da toparla, sonra kopyala ya da .txt olarak kaydet.")
-        case .guide4Title: return ("Lights, camera, record!", "Işık, kamera, kayıt!")
-        case .guide4Body: return ("Record any area to MP4 with system audio and your mic. Hit the shortcut again to stop.",
-                                  "Herhangi bir alanı sistem sesi ve mikrofonla MP4 olarak kaydet. Durdurmak için kısayola yine bas.")
-        case .guide5Title: return ("Shortcuts are your wings", "Kısayollar senin kanatların")
-        case .guide5Body: return ("Pin snapshots on top, grab any color and remap every key on the Capture page. Speed is a feature!",
-                                  "Görüntüleri üstte sabitle, istediğin rengi kap, tüm tuşları Yakala sayfasından değiştir. Hız da bir özelliktir!")
         case .quickActions: return ("Quick Actions", "Hızlı İşlemler")
         case .captureRegion: return ("Capture Region", "Bölge Yakala")
         case .captureRegionSub: return ("Select an area and annotate it", "Bir alan seçip üzerine not ekleyin")

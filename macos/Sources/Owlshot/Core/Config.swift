@@ -20,7 +20,6 @@ struct AppConfig: Codable, Equatable {
     var microphone: Bool
     var launchAtLogin: Bool
     var hasLaunchedBefore: Bool
-    var guideShown: Bool               // first-launch guide already offered
 
     static let supportedFPS = [30, 60]
 
@@ -33,8 +32,7 @@ struct AppConfig: Codable, Equatable {
                   systemAudio: true,
                   microphone: false,
                   launchAtLogin: false,
-                  hasLaunchedBefore: false,
-                  guideShown: false)
+                  hasLaunchedBefore: false)
     }
 
     static var defaultHotkeys: [String: Hotkey] {
@@ -82,7 +80,6 @@ extension AppConfig {
         microphone = (try? c.decode(Bool.self, forKey: .microphone)) ?? d.microphone
         launchAtLogin = (try? c.decode(Bool.self, forKey: .launchAtLogin)) ?? d.launchAtLogin
         hasLaunchedBefore = (try? c.decode(Bool.self, forKey: .hasLaunchedBefore)) ?? d.hasLaunchedBefore
-        guideShown = (try? c.decode(Bool.self, forKey: .guideShown)) ?? d.guideShown
     }
 }
 
