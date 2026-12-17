@@ -16,7 +16,7 @@ Menu bar app: screenshot, annotate, pin, color pick, OCR, screen record. A nativ
 | Module | Scope | Depends on | Gate |
 |---|---|---|---|
 | Core | App, TrayController, Hotkeys (Carbon), Config (JSON), Localization, Theme, Controls, ScreenCapture, Toast, SingleInstance, Autostart, Selftest, OwlLogo | none | `--selftest core` |
-| UI | MainWindow: quick-action cards, hotkey pickers, EN/TR, folder, switches | Core | `--selftest ui` |
+| UI | MainWindow: quick-action cards, hotkey pickers, EN/TR, folder, switches; GuideWindow (5-card first-launch tour) | Core | `--selftest ui` |
 | Overlay | OverlayWindow (per display), Annotations, AnnotationDock, ColorPickerPopover, PinWindow | Core | `--selftest overlay` |
 | OCR | OcrEngine (Vision tr-TR + en-US), OcrEditorWindow | Core, Overlay | `--selftest ocr` |
 | Video | VideoRecorder (SCStream → AVAssetWriter, H.264 + AAC MP4), RecordingPill, VideoPreviewWindow | Core, Overlay | `--selftest video` |

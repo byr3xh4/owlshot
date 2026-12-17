@@ -37,6 +37,7 @@ add_executable(Owlshot WIN32
     src/video_preview_window.cpp
     src/ocr_engine.cpp
     src/ocr_editor_window.cpp
+    src/guide_window.cpp
     src/selftest.cpp
     src/owlshot.rc
     src/app.manifest

@@ -86,6 +86,7 @@ enum SelfTest {
         config.language = .tr
         config.videoFPS = 30
         config.microphone = true
+        config.guideShown = true
         config.saveFolder = dir.path
         config.setHotkey(Hotkey(keyCode: UInt32(kVK_F5), modifiers: 0), for: .ocrCapture)
         store.replace(with: config)
@@ -123,7 +124,7 @@ enum SelfTest {
             let tray = TrayController(hotkeys: AppConfig.defaults.hotkeyMap) { _ in }
             let titles = tray.menu?.items.filter { !$0.isSeparatorItem }.map { $0.title } ?? []
             tray.remove()
-            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == 7 && !titles.contains(""), titles.joined(separator: " | "))
+            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == 8 && !titles.contains(""), titles.joined(separator: " | "))
             let toast = Toast.makeContent(title: L(.toastHotkeyFailTitle),
                                           text: L(.toastHotkeyFailText) + L(.captureRegion) + " (⌃⇧4)", accent: Theme.stop)
             r.audit("core", "toast \(lang.rawValue)", toast)
@@ -161,6 +162,24 @@ enum SelfTest {
             let stressed = MainWindowController(app: nil, config: { long }, failed: { Set(HotkeyAction.allCases) })
             r.audit("ui", "main window \(lang.rawValue) long values + failed shortcuts", stressed.root)
             stressed.window.close()
+
+            let guide = GuideWindow(config: { AppConfig.defaults })
+            var badBodies: [Int] = []
+            for card in GuideWindow.cards.indices {
+                guide.go(card)
+                r.audit("ui", "guide card \(card + 1) \(lang.rawValue)", guide.root)
+                if !guide.bodyFits { badBodies.append(card + 1) }
+            }
+            r.check("ui", "guide body text fits \(lang.rawValue)", badBodies.isEmpty,
+                    badBodies.isEmpty ? "\(GuideWindow.cards.count) cards" : "overflow on card " + badBodies.map(String.init).joined(separator: ", "))
+            guide.go(0)
+            guide.previousCard()
+            let clamped = guide.index == 0
+            for _ in 1..<GuideWindow.cards.count { guide.nextCard() }
+            let atLast = guide.index == GuideWindow.cards.count - 1 && !guide.finished
+            guide.nextCard()
+            r.check("ui", "guide Back/Next/Done \(lang.rawValue)", clamped && atLast && guide.finished && !guide.window.isVisible)
+            guide.close()
         }
     }
 

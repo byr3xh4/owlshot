@@ -22,6 +22,7 @@ struct Config {
     bool includeMic = true;
     bool systemAudio = true;
     bool startWithWindows = false;
+    bool guideShown = false;  // first-launch guide already offered
 };
 
 Config& Cfg();

@@ -10,6 +10,7 @@ final class AppController: NSObject {
     private(set) var failedHotkeys = Set<HotkeyAction>()
     private var tray: TrayController?
     private var mainWindow: MainWindowController?
+    private var guide: GuideWindow?
     private let overlay: OverlayController
     private let recorder = VideoRecorder()
     private var pill: RecordingPill?
@@ -44,6 +45,10 @@ final class AppController: NSObject {
             store.update { $0.hasLaunchedBefore = true }
             showMain()
         }
+        if !config.guideShown {   // first launch: friendly tour, once
+            store.update { $0.guideShown = true }
+            showGuide()
+        }
     }
 
     func shutdown() {
@@ -61,6 +66,7 @@ final class AppController: NSObject {
         case .stopRecording: stopRecording()
         case .setLanguage(let lang): setLanguage(lang)
         case .openMain: showMain()
+        case .openGuide: showGuide()
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -105,6 +111,18 @@ final class AppController: NSObject {
         mainWindow?.show()
     }
 
+    func showGuide() {
+        if let guide {
+            guide.go(0)
+            guide.show()
+            return
+        }
+        let window = GuideWindow(config: { [weak self] in self?.config ?? .defaults })
+        window.onClose = { [weak self] in self?.guide = nil }
+        guide = window
+        window.show()
+    }
+
     // MARK: Settings
 
     func setLanguage(_ lang: Lang) {
@@ -116,6 +134,7 @@ final class AppController: NSObject {
         overlay.refreshLanguage()
         previews.forEach { $0.refresh() }
         editors.forEach { $0.refresh() }
+        guide?.refresh()
     }
 
     func updateConfig(_ change: (inout AppConfig) -> Void) {
@@ -133,6 +152,7 @@ final class AppController: NSObject {
         fresh.language = keep.language
         fresh.launchAtLogin = keep.launchAtLogin
         fresh.hasLaunchedBefore = true
+        fresh.guideShown = true
         store.update { $0 = fresh }
         installHotkeys(report: true)
     }
@@ -171,6 +191,7 @@ final class AppController: NSObject {
             Toast.shared.show(L(.toastHotkeyFailTitle), L(.toastHotkeyFailText) + names, accent: Theme.stop)
         }
         mainWindow?.refresh()
+        guide?.refresh()
     }
 
     // MARK: Capture

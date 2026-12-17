@@ -2,6 +2,7 @@
 #include "app.h"
 #include "config.h"
 #include "gfx.h"
+#include "guide_window.h"
 #include "hotkeys.h"
 #include "image_utils.h"
 #include "localization.h"
@@ -132,6 +133,7 @@ void TestCore(bool otherInstance) {
     want.includeMic = !saved.includeMic;
     want.systemAudio = !saved.systemAudio;
     want.startWithWindows = !saved.startWithWindows;
+    want.guideShown = !saved.guideShown;
     want.hotkeys[0] = Hotkey{ MOD_CONTROL | MOD_ALT, VK_F9 };
     Config_UsePath(ini);
     Cfg() = want;
@@ -141,7 +143,7 @@ void TestCore(bool otherInstance) {
     const Config& got = Cfg();
     bool same = got.language == want.language && got.savePath == want.savePath && got.autoCopy == want.autoCopy &&
                 got.includeMic == want.includeMic && got.systemAudio == want.systemAudio &&
-                got.startWithWindows == want.startWithWindows;
+                got.startWithWindows == want.startWithWindows && got.guideShown == want.guideShown;
     for (int i = 0; i < kHotkeyCount; ++i) same &= got.hotkeys[i] == want.hotkeys[i];
     Check(saveOk && same, L"config.ini write + read round-trip (Unicode path, all fields, temp file)");
     DeleteFileW(ini);
@@ -199,6 +201,9 @@ void TestUi() {
     const bool ok = MainWindow_SelfTest(log);
     g_log += log;
     if (!ok) g_ok = false;
+    log.clear();
+    if (!Guide_SelfTest(log)) g_ok = false;
+    g_log += log;
     wchar_t buf[64];
     swprintf_s(buf, L"layout pass took %llu ms", GetTickCount64() - t0);
     Check(true, buf);

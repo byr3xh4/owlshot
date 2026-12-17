@@ -46,7 +46,7 @@ enum Hit : int {
     HNav0, HNav1, HNav2, HNav3,
     HCardCapture, HCardRecord, HCardOcrQuick, HCardOcrEditor, HCardPin, HCardColor,
     HKey0, HKeyLast = HKey0 + kHotkeyCount - 1,
-    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset,
+    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset, HGuide,
 };
 
 struct State {
@@ -290,11 +290,11 @@ void ToggleRow(float left, float right, float cy, Icon icon, S label, bool on, i
     AddHit(gfx::R(left, cy - 16.0f, right, cy + 16.0f), id);
 }
 
-enum class RowKind { Switch, Lang, Path, Value, None };
+enum class RowKind { Switch, Lang, Path, Value, Action, None };
 
 void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, bool on, int id, const wchar_t* value = nullptr) {
     D2D1_RECT_F r = gfx::R(kX0, y, X1(), y + 60.0f);
-    const bool hot = id != HNone && Hovered(id) && kind == RowKind::Switch;
+    const bool hot = id != HNone && Hovered(id) && (kind == RowKind::Switch || kind == RowKind::Action);
     gfx::FillRound(g.rt.Get(), r, 10.0f, B(hot ? theme::SurfaceHi : theme::Surface));
     gfx::StrokeRound(g.rt.Get(), gfx::Inflate(r, -0.5f), 9.5f, B(theme::Border));
     const float cy = y + 30.0f;
@@ -323,6 +323,15 @@ void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, b
             float w = gfx::TextWidth(g.fSmall.Get(), value);
             gfx::Text(g.rt.Get(), g.fSmall.Get(), value, gfx::R(X1() - 18.0f - w - 2.0f, y, X1() - 16.0f, y + 60.0f), B(theme::TextDim));
         }
+        break;
+    case RowKind::Action:
+        if (value) {
+            const float w = gfx::TextWidth(g.fCenter.Get(), value) + 36.0f;
+            const D2D1_RECT_F b = gfx::R(X1() - 18.0f - w, cy - 16.0f, X1() - 18.0f, cy + 16.0f);
+            gfx::FillRound(g.rt.Get(), b, 7.0f, B(hot ? theme::Accent : theme::SurfaceHi));
+            gfx::Text(g.rt.Get(), g.fCenter.Get(), value, b, B(hot ? theme::Bg : theme::Text));
+        }
+        AddHit(r, id);
         break;
     case RowKind::None:
         break;
@@ -476,8 +485,9 @@ float PageSettings() {
     SettingRow(204.0f, Icon::Clipboard, S::CopyToClipboard, T(S::CopyToClipboardSub), RowKind::Switch, c.autoCopy, HCopy);
     SettingRow(274.0f, Icon::Folder, S::OutputFolder, nullptr, RowKind::Path, false, HFolder);
     std::wstring about = std::wstring(T(S::ConfigFile)) + L":  " + Config_Path();
-    SettingRow(344.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
-    return 404.0f;
+    SettingRow(344.0f, Icon::Keyboard, S::TrayGuide, T(S::GuideSub), RowKind::Action, false, HGuide, T(S::GuideOpen));
+    SettingRow(414.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
+    return 474.0f;
 }
 
 const wchar_t* TipFor(int id) {
@@ -729,6 +739,7 @@ void Click(int id) {
         }
         break;
     case HFolder: PickFolder(); break;
+    case HGuide: App_Post(AppCmd::ShowGuide); break;
     case HLangEN: App_Post(AppCmd::LangEN); break;
     case HLangTR: App_Post(AppCmd::LangTR); break;
     case HReset:

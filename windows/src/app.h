@@ -27,6 +27,7 @@ enum class AppCmd : WPARAM {
     HotkeysChanged,
     OcrQuick,
     OcrEditor,
+    ShowGuide,
 };
 
 HINSTANCE App_Instance();

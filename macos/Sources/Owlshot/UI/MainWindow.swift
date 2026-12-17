@@ -208,6 +208,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         fps.selectedSegment = AppConfig.supportedFPS.firstIndex(of: config.videoFPS) ?? 1
         fps.sizeToFit()
         let folder = (config.saveFolder as NSString).abbreviatingWithTildeInPath
+        let guide = PillButton(title: L(.guideOpen), fill: Theme.surfaceHi, titleColor: Theme.text,
+                               target: self, action: #selector(openGuide))
         return [
             Row(title: L(.outputFolder), subtitle: folder, subtitleMayTruncate: true, control: choose),
             Row(title: L(.copyToClipboard), subtitle: L(.copyToClipboardSub), subtitleMayTruncate: false,
@@ -219,6 +221,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 control: toggle(config.microphone, #selector(micToggled(_:)))),
             Row(title: L(.launchAtLogin), subtitle: L(.launchAtLoginSub), subtitleMayTruncate: false,
                 control: toggle(config.launchAtLogin, #selector(launchAtLoginToggled(_:)))),
+            Row(title: L(.trayGuide), subtitle: L(.guideSub), subtitleMayTruncate: false, control: guide),
         ]
     }
 
@@ -325,6 +328,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     @objc private func launchAtLoginToggled(_ sender: NSSwitch) {
         app?.setLaunchAtLogin(sender.state == .on)
         refresh()
+    }
+
+    @objc private func openGuide() {
+        app?.showGuide()
     }
 
     @objc private func resetDefaults() {
