@@ -39,6 +39,7 @@ add_executable(Owlshot WIN32
     src/ocr_editor_window.cpp
     src/selftest.cpp
     src/emoji_catalog.cpp
+    src/updater.cpp
     src/owlshot.rc
     src/app.manifest
 )
@@ -70,6 +71,7 @@ set_source_files_properties(src/owlshot.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CUR
 
 target_link_options(Owlshot PRIVATE
     /MANIFESTUAC:NO   # UAC level comes from src/app.manifest
+    /DELAYLOAD:winhttp.dll   # loaded only while an update check / download runs
     $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>
     $<$<CONFIG:MinSizeRel>:/LTCG /OPT:REF /OPT:ICF>
 )
@@ -98,6 +100,8 @@ target_link_libraries(Owlshot PRIVATE
     mfplat
     mfreadwrite
     mfuuid
+    winhttp
+    delayimp
 )
 
 set_target_properties(Owlshot PROPERTIES OUTPUT_NAME "Owlshot")

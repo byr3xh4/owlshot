@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include "version.h"
 
 enum class Lang : uint8_t { EN = 0, TR = 1 };
 
@@ -135,6 +136,25 @@ enum class S : uint16_t {
     GifImportFailed,
     ToolRedo,
     ToolSelect,
+    UpdCheck,
+    UpdChecking,
+    UpdAuto,
+    UpdAutoSub,
+    UpdSection,
+    UpdCurrentFmt,
+    UpdAvailableFmt,
+    UpdNow,
+    UpdLater,
+    UpdReleaseNotes,
+    UpdUpToDate,
+    UpdUpToDateFmt,
+    UpdCheckFailed,
+    UpdNoAsset,
+    UpdNoWrite,
+    UpdDownloading,
+    UpdFailed,
+    UpdTryAgain,
+    UpdClickToUpdate,
     Count
 };
 
@@ -146,7 +166,7 @@ struct LocEntry {
 
 inline constexpr LocEntry kLoc[] = {
     { S::AppName,               L"Owlshot",                                   L"Owlshot" },
-    { S::TitleVersion,          L"Owlshot v1.0.0",                            L"Owlshot v1.0.0" },
+    { S::TitleVersion,          L"Owlshot v" OWLSHOT_VERSION_WSTR,            L"Owlshot v" OWLSHOT_VERSION_WSTR },
     { S::NavCapture,            L"Capture",                                   L"Yakala" },
     { S::NavShortcuts,          L"Shortcuts",                                 L"Kısayollar" },
     { S::NavVideo,              L"Video & Audio",                             L"Video ve Ses" },
@@ -281,6 +301,30 @@ inline constexpr LocEntry kLoc[] = {
     { S::GifImportFailed,       L"Could not open the GIF",                    L"GIF açılamadı" },
     { S::ToolRedo,              L"Redo",                                      L"Yinele" },
     { S::ToolSelect,            L"Select / Move  •  Del to delete",           L"Seç / Taşı  •  Del ile sil" },
+    { S::UpdCheck,              L"Check for Updates",                         L"Güncellemeleri Denetle" },
+    { S::UpdChecking,           L"Checking…",                                 L"Denetleniyor…" },
+    { S::UpdAuto,               L"Check for updates on startup",              L"Açılışta güncellemeleri denetle" },
+    { S::UpdAutoSub,            L"Silently, once per launch (GitHub Releases)",
+                                L"Sessizce, her açılışta bir kez (GitHub Releases)" },
+    { S::UpdSection,            L"Software Update",                           L"Yazılım Güncellemesi" },
+    { S::UpdCurrentFmt,         L"Current version: %ls",                      L"Kullanılan sürüm: %ls" },
+    { S::UpdAvailableFmt,       L"Owlshot %ls is available",                  L"Owlshot %ls yayınlandı" },
+    { S::UpdNow,                L"Update Now",                                L"Şimdi Güncelle" },
+    { S::UpdLater,              L"Later",                                     L"Daha Sonra" },
+    { S::UpdReleaseNotes,       L"Release notes",                             L"Sürüm notları" },
+    { S::UpdUpToDate,           L"Owlshot is up to date",                     L"Owlshot güncel" },
+    { S::UpdUpToDateFmt,        L"You have the latest version (%ls).",        L"En son sürümü kullanıyorsunuz (%ls)." },
+    { S::UpdCheckFailed,        L"Could not check for updates. Check your internet connection and try again.",
+                                L"Güncellemeler denetlenemedi. İnternet bağlantınızı kontrol edip tekrar deneyin." },
+    { S::UpdNoAsset,            L"This release has no download for this platform yet.",
+                                L"Bu sürümde henüz bu platform için indirme yok." },
+    { S::UpdNoWrite,            L"Owlshot cannot replace its own file in this folder. Move it to a folder you can write to and try again.",
+                                L"Owlshot bu klasördeki kendi dosyasını değiştiremiyor. Yazma izniniz olan bir klasöre taşıyıp tekrar deneyin." },
+    { S::UpdDownloading,        L"Downloading the update…",                   L"Güncelleme indiriliyor…" },
+    { S::UpdFailed,             L"The update could not be installed",         L"Güncelleme yüklenemedi" },
+    { S::UpdTryAgain,           L"Check your internet connection and try again.",
+                                L"İnternet bağlantınızı kontrol edip tekrar deneyin." },
+    { S::UpdClickToUpdate,      L"Click here to update.",                     L"Güncellemek için tıklayın." },
 };
 
 consteval bool LocTableIsComplete() {

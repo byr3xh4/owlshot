@@ -44,6 +44,22 @@ final class AppController: NSObject {
             store.update { $0.hasLaunchedBefore = true }
             showMain()
         }
+        Updater.shared.onStateChange = { [weak self] in self?.mainWindow?.refresh() }
+        if config.checkUpdates {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {  // silent startup check, after the app has settled
+                MainActor.assumeIsolated {
+                    if AppController.shared.config.checkUpdates { Updater.shared.check(manual: false) }
+                }
+            }
+        }
+    }
+
+    func checkForUpdates() {
+        if Updater.shared.pending != nil && !Updater.shared.isBusy {
+            Updater.shared.showDialog()
+        } else {
+            Updater.shared.check(manual: true)
+        }
     }
 
     func shutdown() {
@@ -61,6 +77,7 @@ final class AppController: NSObject {
         case .stopRecording: stopRecording()
         case .setLanguage(let lang): setLanguage(lang)
         case .openMain: showMain()
+        case .checkUpdates: checkForUpdates()
         case .quit: NSApp.terminate(nil)
         }
     }

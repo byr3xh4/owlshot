@@ -1,7 +1,7 @@
 import AppKit
 
 // Owlshot entry point. CLI modes run headless and exit; with no arguments the menu bar app starts.
-//   --selftest <core|ui|overlay|ocr|video|all>   report on stdout; exit 0 pass, 1 fail, 2 usage
+//   --selftest <core|ui|overlay|ocr|video|update|all>   report on stdout; exit 0 pass, 1 fail, 2 usage
 //   --make-iconset <dir>                         AppIcon PNGs for `iconutil -c icns` (scripts/build_app.sh)
 
 let arguments = CommandLine.arguments

@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Builds build/Owlshot.app (universal arm64 + x86_64), gates on `--selftest all`, packages build/Owlshot-macOS.dmg.
-# Usage: scripts/build_app.sh        (macOS 14+, Xcode command line tools)
+# Builds build/Owlshot.app (universal arm64 + x86_64), gates on `--selftest all`, packages build/Owlshot-macOS.dmg
+# and build/Owlshot-macOS.zip (the in-app updater's download).
+# Usage: [OWLSHOT_VERSION=1.2.3] scripts/build_app.sh        (macOS 14+, Xcode command line tools)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build"
 APP="$OUT/Owlshot.app"
 DMG="$OUT/Owlshot-macOS.dmg"
+ZIP="$OUT/Owlshot-macOS.zip"
 ICONSET="$OUT/AppIcon.iconset"
 STAGE="$OUT/dmg"
 ARCHS=(--arch arm64 --arch x86_64)
 
 cd "$ROOT"
-rm -rf "$APP" "$DMG" "$ICONSET" "$STAGE"
+rm -rf "$APP" "$DMG" "$ZIP" "$ICONSET" "$STAGE"
 mkdir -p "$OUT"
 
 echo "==> swift build (release, arm64 + x86_64)"
@@ -28,6 +30,9 @@ cp -R "$ROOT"/Resources/*.lproj "$APP/Contents/Resources/"
 # Shared emoji catalog (monorepo shared/, also embedded in the Windows exe).
 cp "$ROOT/../shared/emoji_catalog.json" "$APP/Contents/Resources/emoji_catalog.json"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+if [ -n "${OWLSHOT_VERSION:-}" ]; then  # release builds take the version from the git tag
+    plutil -replace CFBundleShortVersionString -string "$OWLSHOT_VERSION" "$APP/Contents/Info.plist"
+fi
 plutil -lint "$APP/Contents/Info.plist"
 
 echo "==> AppIcon.icns (rendered from OwlLogo.swift)"
@@ -52,4 +57,7 @@ ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Owlshot" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
 rm -rf "$STAGE"
 
-echo "==> done: $DMG"
+echo "==> zip (updater asset)"
+ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+
+echo "==> done: $DMG, $ZIP"

@@ -11,7 +11,7 @@ import ScreenCaptureKit
 /// Exit code: 0 pass, 1 fail, 2 usage.
 @MainActor
 enum SelfTest {
-    static let modules = ["core", "ui", "overlay", "ocr", "video"]
+    static let modules = ["core", "ui", "overlay", "ocr", "video", "update"]
 
     static func run(_ target: String) -> Int32 {
         let selected = target == "all" ? modules : modules.filter { $0 == target }
@@ -31,6 +31,7 @@ enum SelfTest {
             case "overlay": overlay(report)
             case "ocr": ocr(report)
             case "video": video(report)
+            case "update": update(report)
             default: break
             }
             Strings.lang = savedLang
@@ -88,6 +89,7 @@ enum SelfTest {
         config.language = .tr
         config.videoFPS = 30
         config.microphone = true
+        config.checkUpdates = false
         config.saveFolder = dir.path
         config.setHotkey(Hotkey(keyCode: UInt32(kVK_F5), modifiers: 0), for: .ocrEditor)
         store.replace(with: config)
@@ -129,7 +131,7 @@ enum SelfTest {
             let tray = TrayController(hotkeys: AppConfig.defaults.hotkeyMap) { _ in }
             let titles = tray.menu?.items.filter { !$0.isSeparatorItem }.map { $0.title } ?? []
             tray.remove()
-            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == HotkeyAction.allCases.count + 3 && !titles.contains(""), titles.joined(separator: " | "))
+            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == HotkeyAction.allCases.count + 4 && !titles.contains(""), titles.joined(separator: " | "))
             let toast = Toast.makeContent(title: L(.toastHotkeyFailTitle),
                                           text: L(.toastHotkeyFailText) + L(.screenshot) + " (⌃⇧4)", accent: Theme.stop)
             r.audit("core", "toast \(lang.rawValue)", toast)
@@ -183,6 +185,102 @@ enum SelfTest {
             }
             normal.window.close()
         }
+    }
+
+    // MARK: Update
+
+    private static func update(_ r: Report) {
+        let cases: [(String, String, Int)] = [
+            ("1.0.0", "1.0.0", 0), ("v1.0.0", "1.0", 0), ("v1.2.0", "1.10.0", -1), ("1.0.10", "1.0.9", 1),
+            ("v2", "1.9.9", 1), ("V1.0.1-beta", "1.0.0", 1), ("1.0.0.1", "1.0.0", 1), ("0.9", "1.0.0", -1),
+        ]
+        let wrong = cases.filter { UpdateLogic.compare($0.0, $0.1).signum() != $0.2 }.map { "\($0.0) vs \($0.1)" }
+        r.check("update", "version comparison", wrong.isEmpty, wrong.isEmpty ? "v prefix, 2-4 parts, 1.10 > 1.2, suffixes" : wrong.joined(separator: ", "))
+        r.check("update", "current version parses", UpdateLogic.parseVersion(AppEnv.version) != nil
+                    && UpdateLogic.parseVersion("latest") == nil && UpdateLogic.parseVersion("") == nil, AppEnv.version)
+
+        let json = """
+        {
+          "url": "https://api.github.com/repos/byr3xh4/owlshot/releases/1",
+          "author": { "login": "byr3xh4", "id": 1 },
+          "tag_name": "v9.8.7", "name": "Owlshot v9.8.7", "draft": false,
+          "assets": [
+            { "name": "Owlshot.exe", "size": 111,
+              "browser_download_url": "https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe" },
+            { "name": "Owlshot-macOS.zip", "label": null, "uploader": { "login": "x" }, "size": 523776,
+              "browser_download_url": "https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot-macOS.zip" }
+          ],
+          "body": "## What\\u2019s new\\r\\n- \\"Quoted\\" \\u00c7\\u0131kt\\u0131 \\ud83e\\udd89\\r\\n"
+        }
+        """
+        let release = UpdateLogic.parseRelease(Data(json.utf8))
+        r.check("update", "release JSON: tag -> version", release?.tag == "v9.8.7" && release?.version == "9.8.7")
+        r.check("update", "release JSON: macOS zip asset picked", release?.assetURL?.lastPathComponent == "Owlshot-macOS.zip"
+                    && release?.assetSize == 523776)
+        r.check("update", "release JSON: notes unescaped", release?.notes == "## What\u{2019}s new\n- \"Quoted\" \u{C7}\u{131}kt\u{131} \u{1F989}")
+        let none = UpdateLogic.parseRelease(Data(#"{"tag_name":"v1.0.1","assets":[],"body":null}"#.utf8))
+        r.check("update", "release without a macOS asset", none != nil && none?.assetURL == nil && none?.notes == "")
+        r.check("update", "API error / garbage JSON rejected", UpdateLogic.parseRelease(Data(#"{"message":"Not Found"}"#.utf8)) == nil
+                    && UpdateLogic.parseRelease(Data("garbage".utf8)) == nil)
+        r.check("update", "replace guard", !UpdateLogic.canReplace(URL(fileURLWithPath: "/Volumes/Owlshot/Owlshot.app"))
+                    && !UpdateLogic.canReplace(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/y/d/Owlshot.app")),
+                "disk image and translocated bundles refused")
+
+        // Real unzip + swap against temp bundles; the running app is never a target and nothing is relaunched.
+        let fm = FileManager.default
+        let dir = tempDirectory()
+        let source = dir.appendingPathComponent("src/Owlshot.app", isDirectory: true)
+        let target = dir.appendingPathComponent("Apps 'ç'/Owlshot.app", isDirectory: true)
+        let work = dir.appendingPathComponent("update", isDirectory: true)
+        let plist = #"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>"#
+            + (Bundle.main.bundleIdentifier ?? "io.owlshot.Owlshot") + "</string></dict></plist>"
+        var staged = true
+        do {
+            for (bundle, marker) in [(source, "NEW"), (target, "OLD")] {
+                try fm.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+                try Data(plist.utf8).write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+                let exe = bundle.appendingPathComponent("Contents/MacOS/Owlshot")
+                try Data("#!/bin/sh\n# \(marker)\n".utf8).write(to: exe)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+            }
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        } catch {
+            staged = false
+        }
+        let zip = work.appendingPathComponent(UpdateLogic.assetName)
+        let pack = Process()
+        pack.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        pack.arguments = ["-c", "-k", "--keepParent", source.path, zip.path]
+        let packed = staged && (try? pack.run()) != nil
+        if packed { pack.waitUntilExit() }
+        let unzipped = packed ? Updater.unzip(zip, into: work.appendingPathComponent("new", isDirectory: true)) : nil
+        r.check("update", "zip extracted with ditto, bundle id verified", unzipped != nil)
+
+        let gone = Process()
+        gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        if (try? gone.run()) != nil { gone.waitUntilExit() }
+        let script = UpdateLogic.helperScript(pid: gone.processIdentifier, newApp: unzipped?.path ?? "", target: target.path,
+                                              tempDir: work.path, relaunch: false)
+        let withLaunch = UpdateLogic.helperScript(pid: 1, newApp: "/a", target: "/b", tempDir: "/c", relaunch: true)
+        r.check("update", "helper script: relaunch optional, target is not the running app",
+                !script.contains("open \"$TARGET\"") && withLaunch.contains("open \"$TARGET\"") && target != Bundle.main.bundleURL)
+        let scriptURL = work.appendingPathComponent("update.sh")
+        var finished = false
+        if unzipped != nil, (try? Data(script.utf8).write(to: scriptURL)) != nil, let process = UpdateLogic.runScript(at: scriptURL) {
+            let deadline = Date().addingTimeInterval(20)
+            while process.isRunning && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            finished = !process.isRunning && process.terminationStatus == 0
+        }
+        r.check("update", "helper script ran and exited", finished)
+        let marker = (try? String(contentsOf: target.appendingPathComponent("Contents/MacOS/Owlshot"), encoding: .utf8)) ?? ""
+        let exec = fm.isExecutableFile(atPath: target.appendingPathComponent("Contents/MacOS/Owlshot").path)
+        r.check("update", "bundle replaced in place, permissions kept", marker.contains("NEW") && exec, "path with quote + Unicode")
+        r.check("update", "temp folder and backup removed", !fm.fileExists(atPath: work.path))
+        try? fm.removeItem(at: dir)
+
+        let formats: [S] = [.updAvailableFmt, .updCurrentFmt, .updUpToDateFmt]
+        r.check("update", "EN + TR update strings carry the version placeholder",
+                formats.allSatisfy { $0.pair.en.contains("%@") && $0.pair.tr.contains("%@") })
     }
 
     // MARK: Overlay

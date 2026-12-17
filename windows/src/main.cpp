@@ -19,6 +19,7 @@
 #include "tray.h"
 #include "image_utils.h"
 #include "selftest.h"
+#include "updater.h"
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -33,6 +34,8 @@ constexpr UINT_PTR kTimerDeferredCapture = 1;
 constexpr UINT kCaptureDelayMs = 180;  // lets DWM finish hiding our own window before the freeze
 constexpr UINT_PTR kTimerStartRecording = 2;
 constexpr UINT kRecordDelayMs = 150;   // lets DWM drop the frozen overlay before the first video frame
+constexpr UINT_PTR kTimerUpdateCheck = 3;
+constexpr UINT kUpdateCheckDelayMs = 8000;  // silent startup check, after the app has settled
 
 HINSTANCE g_inst = nullptr;
 HWND g_host = nullptr;
@@ -107,6 +110,7 @@ void Shutdown() {
     g_exiting = true;
     KillTimer(g_host, kTimerDeferredCapture);
     KillTimer(g_host, kTimerStartRecording);
+    KillTimer(g_host, kTimerUpdateCheck);
     Overlay_Close();
     RecBar_Hide();
     RecFrame_Hide();
@@ -136,6 +140,7 @@ void Execute(AppCmd cmd) {
     case AppCmd::Exit:        Shutdown(); break;
     case AppCmd::LangEN:      SetLanguage(Lang::EN); break;
     case AppCmd::LangTR:      SetLanguage(Lang::TR); break;
+    case AppCmd::CheckUpdates: Update_Check(true); break;
     case AppCmd::ToggleLang:  SetLanguage(g_lang.load() == Lang::TR ? Lang::EN : Lang::TR); break;
     case AppCmd::HotkeysChanged:
         ReportHotkeyFailures(Hotkeys_Install(g_host));
@@ -170,6 +175,8 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             Tray_ShowMenu(hwnd, pt);
         } else if (event == NIN_SELECT || event == NIN_KEYSELECT) {
             MainWindow_Show();
+        } else if (event == NIN_BALLOONUSERCLICK) {
+            Update_OnBalloonClick();
         }
         return 0;
     }
@@ -188,6 +195,10 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             MainWindow_Show();
         }
         App_TrimMemory();
+        return 0;
+
+    case WM_APP_UPDATE:
+        if (!g_exiting) Update_OnMessage(wParam, lParam);
         return 0;
 
     case WM_APP_OCR:
@@ -220,6 +231,11 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_TIMER:
+        if (wParam == kTimerUpdateCheck) {
+            KillTimer(hwnd, kTimerUpdateCheck);
+            if (Cfg().checkUpdates) Update_Check(false);
+            return 0;
+        }
         if (wParam == kTimerStartRecording) {
             KillTimer(hwnd, kTimerStartRecording);
             if (!Recorder_IsActive() && !Recorder_Start(g_recordRect))
@@ -275,7 +291,10 @@ void App_Post(AppCmd cmd) {
     if (g_host) PostMessageW(g_host, WM_APP_COMMAND, static_cast<WPARAM>(cmd), 0);
 }
 
-void App_Toast(const wchar_t* title, const std::wstring& text) { Tray_Balloon(title, text.c_str()); }
+void App_Toast(const wchar_t* title, const std::wstring& text) {
+    Update_ForgetBalloon();
+    Tray_Balloon(title, text.c_str());
+}
 
 void App_ReleaseGraphicsIfIdle() {
     // With no Direct2D window alive, drop the shared D2D/DWrite factories too (font + rasterizer caches).
@@ -398,6 +417,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     } else if (g_host) {
         Tray_Create(g_host);
         ReportHotkeyFailures(Hotkeys_Install(g_host));
+        if (Cfg().checkUpdates) SetTimer(g_host, kTimerUpdateCheck, kUpdateCheckDelayMs, nullptr);
 
         if (HasArg(L"--tray")) App_TrimMemory();
         else MainWindow_Show(static_cast<int>(Page::Capture));

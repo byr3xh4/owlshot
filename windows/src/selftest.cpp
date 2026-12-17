@@ -16,6 +16,8 @@
 #include "recording_frame.h"
 #include "tray.h"
 #include "video_preview_window.h"
+#include "updater.h"
+#include "version.h"
 
 #include <psapi.h>
 #include <shlwapi.h>
@@ -133,6 +135,7 @@ void TestCore(bool otherInstance) {
     want.includeMic = !saved.includeMic;
     want.systemAudio = !saved.systemAudio;
     want.startWithWindows = !saved.startWithWindows;
+    want.checkUpdates = !saved.checkUpdates;
     want.hotkeys[0] = Hotkey{ MOD_CONTROL | MOD_ALT, VK_F9 };
     Config_UsePath(ini);
     Cfg() = want;
@@ -142,7 +145,7 @@ void TestCore(bool otherInstance) {
     const Config& got = Cfg();
     bool same = got.language == want.language && got.savePath == want.savePath && got.autoCopy == want.autoCopy &&
                 got.includeMic == want.includeMic && got.systemAudio == want.systemAudio &&
-                got.startWithWindows == want.startWithWindows;
+                got.startWithWindows == want.startWithWindows && got.checkUpdates == want.checkUpdates;
     for (int i = 0; i < kHotkeyCount; ++i) same &= got.hotkeys[i] == want.hotkeys[i];
     Check(saveOk && same, L"config.ini write + read round-trip (Unicode path, all fields, temp file)");
     DeleteFileW(ini);
@@ -346,6 +349,139 @@ void TestVideo() {
     Released(L"video");  // D3D11 hardware device + MF keep driver memory (documented ~12 MB in the app)
 }
 
+// ---------------------------------------------------------------- update
+
+std::string ReadAll(const std::wstring& path) {
+    std::string out;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    char buf[256];
+    DWORD got = 0;
+    while (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got) out.append(buf, got);
+    CloseHandle(h);
+    return out;
+}
+
+bool WriteAll(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
+    CloseHandle(h);
+    return ok;
+}
+
+void TestUpdate() {
+    // Version comparison.
+    struct Cmp { const wchar_t* a; const wchar_t* b; int want; };
+    static const Cmp cases[] = {
+        { L"1.0.0", L"1.0.0", 0 }, { L"v1.0.0", L"1.0", 0 }, { L"v1.2.0", L"1.10.0", -1 }, { L"1.0.10", L"1.0.9", 1 },
+        { L"v2", L"1.9.9", 1 }, { L"V1.0.1-beta", L"1.0.0", 1 }, { L"1.0.0.1", L"1.0.0", 1 }, { L"0.9", L"1.0.0", -1 },
+    };
+    bool cmpOk = true;
+    for (const Cmp& c : cases) {
+        const int r = Update_CompareVersions(c.a, c.b);
+        const int sign = r < 0 ? -1 : r > 0 ? 1 : 0;
+        if (sign != c.want) {
+            cmpOk = false;
+            g_log += std::wstring(L"         compare ") + c.a + L" vs " + c.b + L" wrong\n";
+        }
+    }
+    int v[4];
+    Check(cmpOk, L"version comparison (v prefix, 2-4 parts, 1.10 > 1.2, suffixes)");
+    Check(Update_ParseVersion(OWLSHOT_VERSION_WSTR, v) && !Update_ParseVersion(L"latest", v) && !Update_ParseVersion(L"", v),
+          std::wstring(L"current version ") + OWLSHOT_VERSION_WSTR + L" parses, non-versions rejected");
+
+    // GitHub release JSON (pretty-printed like api.github.com, nested objects, escapes, two assets).
+    const std::string json =
+        "{\n  \"url\": \"https://api.github.com/repos/byr3xh4/owlshot/releases/1\",\n"
+        "  \"author\": { \"login\": \"byr3xh4\", \"id\": 1 },\n"
+        "  \"tag_name\": \"v9.8.7\",\n  \"name\": \"Owlshot v9.8.7\",\n  \"draft\": false,\n"
+        "  \"assets\": [\n"
+        "    { \"url\": \"https://api.github.com/a/1\", \"name\": \"Owlshot-macOS.zip\", \"uploader\": { \"login\": \"x\" },\n"
+        "      \"size\": 111, \"browser_download_url\": \"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot-macOS.zip\" },\n"
+        "    { \"url\": \"https://api.github.com/a/2\", \"name\" : \"Owlshot.exe\", \"label\": null, \"uploader\": { \"login\": \"x\", \"name\": null },\n"
+        "      \"content_type\": \"application/x-msdownload\", \"size\": 523776,\n"
+        "      \"browser_download_url\": \"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe\" }\n"
+        "  ],\n"
+        "  \"body\": \"## What\\u2019s new\\r\\n- \\\"Quoted\\\" \\u00c7\\u0131kt\\u0131 \\ud83e\\udd89\\r\\n- path C:\\\\x\\r\\n\"\n}\n";
+    UpdateRelease rel;
+    const bool parsed = Update_ParseRelease(json, rel);
+    Check(parsed && rel.tag == L"v9.8.7" && rel.version == L"9.8.7", L"release JSON: tag_name -> version");
+    Check(parsed && rel.assetUrl == L"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe" &&
+          rel.assetSize == 523776, L"release JSON: Owlshot.exe asset url + size picked among assets");
+    Check(parsed && rel.notes == L"## What\u2019s new\n- \"Quoted\" \u00C7\u0131kt\u0131 \U0001F989\n- path C:\\x",
+          L"release JSON: notes unescaped (quotes, \\uXXXX, surrogate pair, CR removed)");
+    UpdateRelease none;
+    Check(Update_ParseRelease("{\"tag_name\":\"v1.0.1\",\"assets\":[],\"body\":null}", none) && none.assetUrl.empty() &&
+          none.notes.empty() && Update_CompareVersions(none.version, OWLSHOT_VERSION_WSTR) >= 0,
+          L"release without a Windows asset: parsed, no download offered");
+    Check(!Update_ParseRelease("{\"message\":\"Not Found\"}", none) && !Update_ParseRelease("garbage", none),
+          L"API error / garbage JSON rejected");
+
+    // Helper script: real run against temp files (the running dev binary is never a target, no relaunch).
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    wchar_t buf[MAX_PATH];
+    swprintf_s(buf, L"%sowlshot-selftest-app-%lu %%PATH%% ç", tmp, GetCurrentProcessId());
+    const std::wstring appDir = buf;
+    swprintf_s(buf, L"%sowlshot-selftest-update-%lu", tmp, GetCurrentProcessId());
+    const std::wstring updDir = buf;
+    const std::wstring target = appDir + L"\\Owlshot.exe";
+    const std::wstring fresh = updDir + L"\\Owlshot.exe";
+    const std::wstring bat = updDir + L"\\update.bat";
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    CreateDirectoryW(appDir.c_str(), nullptr);
+    CreateDirectoryW(updDir.c_str(), nullptr);
+    const bool staged = WriteAll(target, "OLD BUILD") && WriteAll(fresh, "MZ NEW BUILD");
+
+    // A process that has already exited stands in for "this app".
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring exitCmd = std::wstring(L"\"") + sys + L"\\cmd.exe\" /d /c exit 0";
+    STARTUPINFOW si{ sizeof(si) };
+    PROCESS_INFORMATION pi{};
+    DWORD deadPid = 0;
+    if (CreateProcessW(nullptr, exitCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        WaitForSingleObject(pi.hProcess, 5000);
+        deadPid = pi.dwProcessId;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    const std::string script = Update_HelperScript(deadPid, fresh, target, updDir, false);
+    const std::string withLaunch = Update_HelperScript(deadPid, fresh, target, updDir, true);
+    Check(script.find("start \"\"") == std::string::npos && withLaunch.find("start \"\"") != std::string::npos &&
+          script.find("%%PATH%%") != std::string::npos && _wcsicmp(self, target.c_str()) != 0,
+          L"helper script: relaunch optional, %% escaped in paths, target is not the running exe");
+    HANDLE proc = nullptr;
+    const bool ran = staged && deadPid && WriteAll(bat, script) && Update_RunScript(bat, &proc);
+    bool finished = false;
+    if (proc) {
+        finished = WaitForSingleObject(proc, 20000) == WAIT_OBJECT_0;
+        CloseHandle(proc);
+    }
+    Check(ran && finished, L"helper script ran hidden (cmd.exe /d /c) and exited");
+    Check(ReadAll(target) == "MZ NEW BUILD", L"helper waited for the process, replaced the exe in place (Unicode + % path)");
+    Check(GetFileAttributesW(updDir.c_str()) == INVALID_FILE_ATTRIBUTES, L"helper removed its temp folder and itself");
+    DeleteFileW(target.c_str());
+    RemoveDirectoryW(appDir.c_str());
+    DeleteFileW(fresh.c_str());
+    DeleteFileW(bat.c_str());
+    RemoveDirectoryW(updDir.c_str());
+
+    // Strings used by the dialogs exist and the format strings take the version.
+    bool strings = true;
+    for (Lang l : { Lang::EN, Lang::TR }) {
+        const Lang saved = g_lang.load();
+        g_lang.store(l);
+        for (S id : { S::UpdAvailableFmt, S::UpdCurrentFmt, S::UpdUpToDateFmt })
+            strings &= wcsstr(T(id), L"%ls") != nullptr;
+        g_lang.store(saved);
+    }
+    Check(strings, L"EN + TR update strings carry the version placeholder");
+}
+
 void Write(const std::wstring& text) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     const DWORD type = out && out != INVALID_HANDLE_VALUE ? GetFileType(out) : FILE_TYPE_UNKNOWN;
@@ -378,6 +514,7 @@ int SelfTest_Run(const wchar_t* module, bool otherInstance) {
         { L"overlay", [](bool) { TestOverlay(); } },
         { L"ocr",     [](bool) { TestOcr(); } },
         { L"video",   [](bool) { TestVideo(); } },
+        { L"update",  [](bool) { TestUpdate(); } },
     };
     const bool all = module && _wcsicmp(module, L"all") == 0;
     bool any = false;
@@ -399,7 +536,7 @@ int SelfTest_Run(const wchar_t* module, bool otherInstance) {
         g_ok = g_ok && before;
     }
     if (!any) {
-        Write(L"usage: Owlshot.exe --selftest <core|ui|overlay|ocr|video|all>\n");
+        Write(L"usage: Owlshot.exe --selftest <core|ui|overlay|ocr|video|update|all>\n");
         return 2;
     }
     g_log += g_ok ? L"SELFTEST PASS\n" : L"SELFTEST FAIL\n";

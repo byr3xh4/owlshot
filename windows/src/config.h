@@ -22,6 +22,7 @@ struct Config {
     bool includeMic = true;
     bool systemAudio = true;
     bool startWithWindows = false;
+    bool checkUpdates = true;   // one silent GitHub Releases check per launch
 };
 
 Config& Cfg();

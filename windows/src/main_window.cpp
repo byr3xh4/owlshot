@@ -9,6 +9,7 @@
 #include "localization.h"
 #include "logo.h"
 #include "theme.h"
+#include "updater.h"
 
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -46,7 +47,7 @@ enum Hit : int {
     HNav0, HNav1, HNav2, HNav3,
     HCardCapture, HCardRecord, HCardOcrQuick, HCardOcrEditor, HCardPin, HCardColor,
     HKey0, HKeyLast = HKey0 + kHotkeyCount - 1,
-    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset,
+    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset, HAutoUpdate, HCheckUpdate,
 };
 
 struct State {
@@ -290,7 +291,7 @@ void ToggleRow(float left, float right, float cy, Icon icon, S label, bool on, i
     AddHit(gfx::R(left, cy - 16.0f, right, cy + 16.0f), id);
 }
 
-enum class RowKind { Switch, Lang, Path, Value, None };
+enum class RowKind { Switch, Lang, Path, Value, Button, None };
 
 void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, bool on, int id, const wchar_t* value = nullptr) {
     D2D1_RECT_F r = gfx::R(kX0, y, X1(), y + 60.0f);
@@ -300,7 +301,9 @@ void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, b
     const float cy = y + 30.0f;
     DrawIcon(g.rt.Get(), icon, gfx::R(kX0 + 18.0f, cy - 10.0f, kX0 + 38.0f, cy + 10.0f), B(theme::IconDim), 1.5f);
     const float pathW = std::clamp((X1() - kX0) * 0.5f, 220.0f, 444.0f);
-    const float textRight = kind == RowKind::Path ? X1() - pathW - 36.0f : X1() - 140.0f;
+    const float btnW = kind == RowKind::Button && value ? gfx::TextWidth(g.fCenter.Get(), value) + 36.0f : 0.0f;
+    const float textRight = kind == RowKind::Path ? X1() - pathW - 36.0f
+                          : kind == RowKind::Button ? std::min(X1() - 140.0f, X1() - btnW - 36.0f) : X1() - 140.0f;
     if (sub && *sub) {
         gfx::Text(g.rt.Get(), g.fBody.Get(), T(title), gfx::R(kX0 + 56.0f, y + 9.0f, textRight, y + 31.0f), B(theme::Text));
         gfx::Text(g.rt.Get(), g.fCaption.Get(), sub, gfx::R(kX0 + 56.0f, y + 30.0f, kind == RowKind::None ? X1() - 18.0f : textRight, y + 50.0f), B(theme::TextDim));
@@ -324,6 +327,16 @@ void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, b
             gfx::Text(g.rt.Get(), g.fSmall.Get(), value, gfx::R(X1() - 18.0f - w - 2.0f, y, X1() - 16.0f, y + 60.0f), B(theme::TextDim));
         }
         break;
+    case RowKind::Button: {
+        if (!value) break;
+        const D2D1_RECT_F b = gfx::R(X1() - 14.0f - btnW, cy - 17.0f, X1() - 14.0f, cy + 17.0f);
+        const bool bh = Hovered(id) && on;
+        gfx::FillRound(g.rt.Get(), b, 7.0f, B(bh ? theme::SurfaceHi : theme::Bg));
+        gfx::StrokeRound(g.rt.Get(), gfx::Inflate(b, -0.5f), 6.5f, B(bh ? theme::Accent : theme::Border));
+        gfx::Text(g.rt.Get(), g.fCenter.Get(), value, b, B(!on ? theme::TextDim : bh ? theme::Accent : theme::Text));
+        if (on) AddHit(b, id);
+        break;
+    }
     case RowKind::None:
         break;
     }
@@ -476,8 +489,14 @@ float PageSettings() {
     SettingRow(204.0f, Icon::Clipboard, S::CopyToClipboard, T(S::CopyToClipboardSub), RowKind::Switch, c.autoCopy, HCopy);
     SettingRow(274.0f, Icon::Folder, S::OutputFolder, nullptr, RowKind::Path, false, HFolder);
     std::wstring about = std::wstring(T(S::ConfigFile)) + L":  " + Config_Path();
-    SettingRow(344.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
-    return 404.0f;
+    SettingRow(344.0f, Icon::Globe, S::UpdAuto, T(S::UpdAutoSub), RowKind::Switch, c.checkUpdates, HAutoUpdate);
+    wchar_t current[96];
+    swprintf_s(current, T(S::UpdCurrentFmt), OWLSHOT_VERSION_WSTR);
+    const bool busy = Update_IsBusy();
+    SettingRow(414.0f, Icon::Save, S::UpdSection, current, RowKind::Button, !busy, HCheckUpdate,
+               T(busy ? S::UpdChecking : S::UpdCheck));
+    SettingRow(484.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
+    return 544.0f;
 }
 
 const wchar_t* TipFor(int id) {
@@ -728,6 +747,8 @@ void Click(int id) {
             Config_Save();
         }
         break;
+    case HAutoUpdate: c.checkUpdates = !c.checkUpdates; Config_Save(); break;
+    case HCheckUpdate: App_Post(AppCmd::CheckUpdates); break;
     case HFolder: PickFolder(); break;
     case HLangEN: App_Post(AppCmd::LangEN); break;
     case HLangTR: App_Post(AppCmd::LangTR); break;

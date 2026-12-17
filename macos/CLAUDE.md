@@ -19,13 +19,14 @@ Menu bar app: screenshot, annotate, pin, color pick, OCR, screen record. A nativ
 | UI | MainWindow: sidebar (Capture / Shortcuts / Video & Audio / Settings, as on Windows), 3 × 2 action cards + Quick Settings, six hotkey pickers, EN/TR, folder, switches | Core | `--selftest ui` |
 | Overlay | OverlayWindow (per display; modes capture, pin, colorPicker, ocr, video), Annotations, AnnotationDock, ColorPickerPopover, PinWindow | Core | `--selftest overlay` |
 | OCR | OcrEngine (Vision tr-TR + en-US), Quick OCR (clipboard) + OcrEditorWindow | Core, Overlay | `--selftest ocr` |
+| Update | Updater (URLSession, NSAlert, `ditto` unzip + `/bin/sh` swap script) | Core | `--selftest update` |
 | Video | VideoRecorder (SCStream → AVAssetWriter, H.264 + AAC MP4), RecordingPill, VideoPreviewWindow | Core, Overlay | `--selftest video` |
 
 Status: Core/UI/Overlay/OCR/Video [UNVERIFIED]. Mark a module [UNVERIFIED] when its code changes, [VERIFIED] once its gate passes.
 
 ## Build
 - `scripts/build_app.sh`: `swift build -c release --arch arm64 --arch x86_64`, bundles `build/Owlshot.app` (Info.plist, lproj), creates `AppIcon.icns` (`Owlshot --make-iconset` + `iconutil`), ad-hoc `codesign`, runs `--selftest all` (fail = stop), then builds `build/Owlshot-macOS.dmg` with `hdiutil`.
-- CI: `.github/workflows/build-macos.yml` runs the same script on `macos-15-intel` for every push to `main` and uploads the DMG.
+- CI: `.github/workflows/build-all.yml` runs the same script on `macos-15-intel` for every push to `main` and uploads the DMG + ZIP; a `v*` tag sets `OWLSHOT_VERSION` and publishes them in the release.
 - This repo is edited on Windows: Swift cannot be compiled here. Keep code simple enough to check by reading; CI is the compiler.
 
 ## Testing

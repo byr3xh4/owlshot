@@ -49,6 +49,9 @@ enum S: CaseIterable {
     case toolEmoji, toolCustomColor, toolMoreEmoji, toolStep, toolSpotlight, toolMagnifier, toolTextPill
     case pickerGif, emojiSearch, emojiRecent, emojiNoResults, gifImport, gifHint, gifImportFailed
     case toolRedo, toolSelect
+    case updCheck, updChecking, updAuto, updAutoSub, updSection, updCurrentFmt, updAvailableFmt, updNow, updLater
+    case updReleaseNotes, updUpToDate, updUpToDateFmt, updCheckFailed, updNoAsset, updNoWrite, updDownloading, updFailed
+    case updTryAgain, updClickToUpdate
     // macOS additions
     case toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
     case recPause, recResume, recStop, recPaused, pvSaveAs, pvSavedText, ocrSaveTxt, ocrSavedText
@@ -59,7 +62,7 @@ enum S: CaseIterable {
     var pair: (en: String, tr: String) {
         switch self {
         case .appName: return ("Owlshot", "Owlshot")
-        case .titleVersion: return ("Owlshot v1.0.0", "Owlshot v1.0.0")
+        case .titleVersion: return ("Owlshot v\(AppEnv.version)", "Owlshot v\(AppEnv.version)")
         case .navCapture: return ("Capture", "Yakala")
         case .navShortcuts: return ("Shortcuts", "Kısayollar")
         case .navVideo: return ("Video & Audio", "Video ve Ses")
@@ -191,6 +194,28 @@ enum S: CaseIterable {
         case .gifImportFailed: return ("Could not open the GIF", "GIF açılamadı")
         case .toolRedo: return ("Redo  ⇧⌘Z", "Yinele  ⇧⌘Z")
         case .toolSelect: return ("Select / Move  •  Del to delete", "Seç / Taşı  •  Del ile sil")
+        case .updCheck: return ("Check for Updates", "Güncellemeleri Denetle")
+        case .updChecking: return ("Checking…", "Denetleniyor…")
+        case .updAuto: return ("Check for updates on startup", "Açılışta güncellemeleri denetle")
+        case .updAutoSub: return ("Silently, once per launch (GitHub Releases)", "Sessizce, her açılışta bir kez (GitHub Releases)")
+        case .updSection: return ("Software Update", "Yazılım Güncellemesi")
+        case .updCurrentFmt: return ("Current version: %@", "Kullanılan sürüm: %@")
+        case .updAvailableFmt: return ("Owlshot %@ is available", "Owlshot %@ yayınlandı")
+        case .updNow: return ("Update Now", "Şimdi Güncelle")
+        case .updLater: return ("Later", "Daha Sonra")
+        case .updReleaseNotes: return ("Release notes", "Sürüm notları")
+        case .updUpToDate: return ("Owlshot is up to date", "Owlshot güncel")
+        case .updUpToDateFmt: return ("You have the latest version (%@).", "En son sürümü kullanıyorsunuz (%@).")
+        case .updCheckFailed: return ("Could not check for updates. Check your internet connection and try again.",
+                                      "Güncellemeler denetlenemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.")
+        case .updNoAsset: return ("This release has no download for this platform yet.", "Bu sürümde henüz bu platform için indirme yok.")
+        case .updNoWrite: return ("Owlshot cannot replace itself here. Move Owlshot.app to the Applications folder and try again.",
+                                  "Owlshot kendini burada değiştiremiyor. Owlshot.app'i Uygulamalar klasörüne taşıyıp tekrar deneyin.")
+        case .updDownloading: return ("Downloading the update…", "Güncelleme indiriliyor…")
+        case .updFailed: return ("The update could not be installed", "Güncelleme yüklenemedi")
+        case .updTryAgain: return ("Check your internet connection and try again.", "İnternet bağlantınızı kontrol edip tekrar deneyin.")
+        case .updClickToUpdate: return ("Choose Check for Updates in the menu bar to install it.",
+                                        "Yüklemek için menü çubuğunda Güncellemeleri Denetle'yi seçin.")
         case .toolColorTitle: return ("Color", "Renk")
         case .toolWidthTitle: return ("Width", "Kalınlık")
         case .eyedropperHint: return ("Press C to copy the color under the cursor", "İmlecin altındaki rengi kopyalamak için C")

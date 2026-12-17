@@ -257,6 +257,7 @@ void Config_Load() {
     g_cfg.includeMic = ReadBool(L"IncludeMic", true);
     g_cfg.systemAudio = ReadBool(L"SystemAudio", true);
     g_cfg.startWithWindows = ReadBool(L"StartWithWindows", false);
+    g_cfg.checkUpdates = ReadBool(L"CheckUpdates", true);
 
     g_lang.store(g_cfg.language);
 
@@ -274,6 +275,7 @@ bool Config_Save() {
     ok &= WriteStr(L"IncludeMic", g_cfg.includeMic ? L"1" : L"0");
     ok &= WriteStr(L"SystemAudio", g_cfg.systemAudio ? L"1" : L"0");
     ok &= WriteStr(L"StartWithWindows", g_cfg.startWithWindows ? L"1" : L"0");
+    ok &= WriteStr(L"CheckUpdates", g_cfg.checkUpdates ? L"1" : L"0");
     WritePrivateProfileStringW(nullptr, nullptr, nullptr, g_path.c_str());  // flush cache
     return ok;
 }

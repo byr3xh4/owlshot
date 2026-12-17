@@ -19,4 +19,7 @@
 
 ## CI
 
-`.github/workflows/build-all.yml` builds and tests both platforms in parallel on every push to `main` and attaches `Owlshot.exe`, `Owlshot-v1.0.0-win-x64.zip` and `Owlshot-macOS.dmg` to the `v1.0.0` GitHub Release (marked latest).
+`.github/workflows/build-all.yml` builds and tests both platforms in parallel on every push to `main` (artifacts only). Pushing a `v*` tag also stamps the version from the tag (Windows `version.h`, macOS `CFBundleShortVersionString`) and publishes a GitHub Release (marked latest) with `Owlshot.exe`, `Owlshot-<tag>-win-x64.zip`, `Owlshot-macOS.zip` and `Owlshot-macOS.dmg`.
+
+## Auto-update
+Both apps check `https://api.github.com/repos/byr3xh4/owlshot/releases/latest` (manual: Settings / tray "Check for Updates"; silent once ~8 s after launch when `CheckUpdates`/`checkUpdates` is on). Windows downloads `Owlshot.exe` and swaps it with a self-deleting `.bat` (`windows/src/updater.cpp`); macOS downloads `Owlshot-macOS.zip` and swaps the bundle with a shell script (`macos/Sources/Owlshot/Core/Updater.swift`). Asset names are part of the contract: keep them in the workflow. User config is never touched. Selftest module: `update`.

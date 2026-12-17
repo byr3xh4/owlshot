@@ -10,6 +10,7 @@ inline constexpr UINT WM_APP_HOTKEY_CAPTURED = WM_APP + 5;  // wParam = vk, lPar
 inline constexpr UINT WM_APP_HOTKEY_PREVIEW  = WM_APP + 6;  // lParam = currently held mods
 inline constexpr UINT WM_APP_RECORDER        = WM_APP + 7;  // wParam = RecEvent (recorder.h)
 inline constexpr UINT WM_APP_OCR             = WM_APP + 8;  // lParam = OcrResult* (ocr_engine.h)
+inline constexpr UINT WM_APP_UPDATE          = WM_APP + 9;  // updater.cpp (wParam = kind, lParam = result)
 
 inline constexpr wchar_t kHostClass[] = L"Owlshot.Host";
 
@@ -27,6 +28,7 @@ enum class AppCmd : WPARAM {
     HotkeysChanged,
     OcrQuick,
     OcrEditor,
+    CheckUpdates,
 };
 
 HINSTANCE App_Instance();

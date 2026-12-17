@@ -487,10 +487,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             Row(title: L(.copyToClipboard), subtitle: L(.copyToClipboardSub), subtitleMayTruncate: false,
                 control: toggle(config.copyToClipboard, #selector(copyToggled(_:)))),
             folderRow(config),
-            Row(title: "Owlshot v\(AppEnv.version)",
+            Row(title: L(.updAuto), subtitle: L(.updAutoSub), subtitleMayTruncate: false,
+                control: toggle(config.checkUpdates, #selector(checkUpdatesToggled(_:)))),
+            updateRow(),
+            Row(title: L(.titleVersion),
                 subtitle: L(.configFile) + ":  " + (ConfigStore.shared.url.path as NSString).abbreviatingWithTildeInPath,
                 subtitleMayTruncate: true, control: nil),
         ]
+    }
+
+    private func updateRow() -> Row {
+        let busy = Updater.shared.isBusy
+        let button = PillButton(title: L(busy ? .updChecking : .updCheck), fill: Theme.surfaceHi, titleColor: Theme.text,
+                                target: self, action: #selector(checkForUpdates))
+        button.isEnabled = !busy
+        return Row(title: L(.updSection), subtitle: String(format: L(.updCurrentFmt), AppEnv.version),
+                   subtitleMayTruncate: false, control: button)
     }
 
     private func languageControl() -> NSSegmentedControl {
@@ -609,6 +621,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     @objc private func launchAtLoginToggled(_ sender: NSSwitch) {
         app?.setLaunchAtLogin(sender.state == .on)
         refresh()
+    }
+
+    @objc private func checkUpdatesToggled(_ sender: NSSwitch) {
+        app?.updateConfig { $0.checkUpdates = sender.state == .on }
+        refresh()
+    }
+
+    @objc private func checkForUpdates() {
+        app?.checkForUpdates()
     }
 
     @objc private func resetDefaults() {
