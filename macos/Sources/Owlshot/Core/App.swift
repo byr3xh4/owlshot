@@ -80,11 +80,14 @@ final class AppController: NSObject {
         switch action {
         case .captureRegion:
             overlay.open(mode: .capture) { _ in }
-        case .captureFullscreen:
-            captureFullscreen()
-        case .ocrCapture:
+        case .pin:
+            overlay.open(mode: .pin) { _ in }
+        case .colorPicker:
+            overlay.open(mode: .colorPicker) { _ in }
+        case .ocrQuick, .ocrEditor:
+            let quick = action == .ocrQuick
             overlay.open(mode: .ocr) { [weak self] result in
-                if case .ocr(let image) = result { self?.recognize(image) }
+                if case .ocr(let image) = result { self?.recognize(image, quick: quick) }
             }
         case .recordVideo:
             overlay.open(mode: .video) { [weak self] result in
@@ -175,30 +178,21 @@ final class AppController: NSObject {
 
     // MARK: Capture
 
-    private func captureFullscreen() {
-        guard let screen = NSScreen.underMouse, let target = screen.captureTarget else { return }
-        let folder = config.saveFolder, copy = config.copyToClipboard, size = screen.frame.size
-        ScreenCapture.snapshot([target]) { images in
-            guard let image = images[target.id] else {
-                Toast.shared.show(L(.permScreenTitle), L(.permScreenText), accent: Theme.coral)
-                return
-            }
-            if let url = Output.savePNG(image, folder: folder) {
-                if copy { Output.copy(image: image, pointSize: size) }
-                Toast.shared.show(L(.toastSavedTitle), url.lastPathComponent)
-            } else {
-                Toast.shared.show(L(.toastSaveFailed), accent: Theme.stop)
-            }
-        }
-    }
-
-    private func recognize(_ image: CGImage) {
+    /// Quick OCR copies the text straight to the clipboard; the OCR Editor opens it for clean-up (Windows `HandleOcr`).
+    private func recognize(_ image: CGImage, quick: Bool) {
         OcrEngine.recognize(image) { [weak self] output in
             guard let self else { return }
+            let text = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if output.failed {
-                Toast.shared.show(L(.ocrNoEngine), accent: Theme.stop)
-            } else if output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Toast.shared.show(L(.ocrNoText), accent: Theme.coral)
+                Toast.shared.show(L(.ocrQuick), L(.ocrNoEngine), accent: Theme.stop)
+            } else if quick {
+                if text.isEmpty {
+                    Toast.shared.show(L(.ocrQuick), L(.ocrNoText), accent: Theme.coral)
+                } else if Output.copy(text: text) {
+                    Toast.shared.show(String(format: L(.ocrCopiedFmt), text.count), accent: Theme.mint)
+                } else {
+                    Toast.shared.show(L(.ocrQuick), L(.toastClipboardFailed), accent: Theme.stop)
+                }
             } else {
                 let editor = OcrEditorWindow(text: output.text, saveFolder: self.config.saveFolder)
                 editor.onClose = { [weak self] closed in self?.editors.removeAll { $0 === closed } }

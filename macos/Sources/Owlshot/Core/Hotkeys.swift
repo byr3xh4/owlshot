@@ -89,44 +89,68 @@ struct Hotkey: Codable, Equatable, Hashable {
     ]
 }
 
-/// The four global shortcuts.
+/// The six global shortcuts, in the Windows `HotkeyId` order (Capture, Record, Pin, Color Picker, Quick OCR, OCR Editor).
 enum HotkeyAction: String, Codable, CaseIterable {
-    case captureRegion, captureFullscreen, ocrCapture, recordVideo
+    case captureRegion, recordVideo, pin, colorPicker, ocrQuick, ocrEditor
+
+    /// Capture page card order (Windows `PageCapture`): 3 × 2 grid.
+    static let cardOrder: [HotkeyAction] = [.captureRegion, .recordVideo, .ocrQuick, .ocrEditor, .pin, .colorPicker]
 
     var defaultHotkey: Hotkey {
         let ctrlShift = Hotkey.control | Hotkey.shift
         switch self {
         case .captureRegion: return Hotkey(keyCode: UInt32(kVK_ANSI_4), modifiers: ctrlShift)
-        case .captureFullscreen: return Hotkey(keyCode: UInt32(kVK_ANSI_3), modifiers: ctrlShift)
-        case .ocrCapture: return Hotkey(keyCode: UInt32(kVK_ANSI_T), modifiers: ctrlShift)
         case .recordVideo: return Hotkey(keyCode: UInt32(kVK_ANSI_R), modifiers: ctrlShift)
+        case .pin: return Hotkey(keyCode: UInt32(kVK_ANSI_P), modifiers: ctrlShift)
+        case .colorPicker: return Hotkey(keyCode: UInt32(kVK_ANSI_C), modifiers: ctrlShift)
+        case .ocrQuick: return Hotkey(keyCode: UInt32(kVK_ANSI_T), modifiers: ctrlShift)
+        case .ocrEditor: return Hotkey(keyCode: UInt32(kVK_ANSI_E), modifiers: ctrlShift)
         }
     }
 
+    /// Shortcut list / menu label (Windows `ShortcutRows`).
     var title: S {
         switch self {
-        case .captureRegion: return .captureRegion
-        case .captureFullscreen: return .captureFullscreen
-        case .ocrCapture: return .ocrCapture
+        case .captureRegion: return .screenshot
+        case .recordVideo: return .screenVideo
+        case .pin: return .pinToScreen
+        case .colorPicker: return .colorPicker
+        case .ocrQuick: return .ocrQuick
+        case .ocrEditor: return .ocrEditor
+        }
+    }
+
+    /// Capture page card title (Windows `PageCapture`).
+    var cardTitle: S {
+        switch self {
+        case .captureRegion: return .captureImage
         case .recordVideo: return .recordVideo
+        case .pin: return .pinToScreen
+        case .colorPicker: return .colorPicker
+        case .ocrQuick: return .ocrQuick
+        case .ocrEditor: return .ocrEditor
         }
     }
 
     var subtitle: S {
         switch self {
-        case .captureRegion: return .captureRegionSub
-        case .captureFullscreen: return .captureFullscreenSub
-        case .ocrCapture: return .ocrCaptureSub
+        case .captureRegion: return .captureImageSub
         case .recordVideo: return .recordVideoSub
+        case .pin: return .pinSub
+        case .colorPicker: return .colorPickerSub
+        case .ocrQuick: return .ocrQuickSub
+        case .ocrEditor: return .ocrEditorSub
         }
     }
 
     var symbol: String {
         switch self {
-        case .captureRegion: return "crop"
-        case .captureFullscreen: return "macwindow"
-        case .ocrCapture: return "text.viewfinder"
-        case .recordVideo: return "record.circle"
+        case .captureRegion: return "camera"
+        case .recordVideo: return "video"
+        case .pin: return "pin"
+        case .colorPicker: return "eyedropper"
+        case .ocrQuick: return "text.viewfinder"
+        case .ocrEditor: return "doc.text.magnifyingglass"
         }
     }
 }

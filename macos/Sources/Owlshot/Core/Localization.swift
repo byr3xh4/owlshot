@@ -47,7 +47,6 @@ enum S: CaseIterable {
     case ocrNoText, ocrNoEngine, ocrBusy, ocrEditorHint, ocrTip
     case statusWindowOpen, quickSettings, ocrQuickSub, ocrEditorSub, pinSub, colorPickerSub, tipMaximize, tipRestore
     // macOS additions
-    case quickActions, captureRegion, captureRegionSub, captureFullscreen, captureFullscreenSub, ocrCapture, ocrCaptureSub
     case toolSelect, toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
     case recPause, recResume, recStop, recPaused, pvSaveAs, pvSavedText, ocrSaveTxt, ocrSavedText
     case permScreenTitle, permScreenText, permMicText, launchAtLoginFailed, trayOpen, settingsTitle, pinCopy, pinSave
@@ -67,7 +66,7 @@ enum S: CaseIterable {
         case .captureImage: return ("Capture Image", "Görüntü Yakala")
         case .captureImageSub: return ("Take a screenshot of your screen", "Ekranınızın görüntüsünü alın")
         case .recordVideo: return ("Record Video", "Video Kaydet")
-        case .recordVideoSub: return ("Record an area with system audio", "Bir alanı sistem sesiyle kaydedin")
+        case .recordVideoSub: return ("Start recording your screen", "Ekranınızı kaydetmeye başlayın")
         case .shortcuts: return ("Shortcuts", "Kısayollar")
         case .shortcutsHint: return ("Click a shortcut to change it. Press Esc to cancel.",
                                      "Değiştirmek için bir kısayola tıklayın. İptal için Esc tuşuna basın.")
@@ -173,13 +172,6 @@ enum S: CaseIterable {
         case .colorPickerSub: return ("Copy the HEX color of any pixel", "Herhangi bir pikselin HEX rengini kopyala")
         case .tipMaximize: return ("Maximize", "Ekranı kapla")
         case .tipRestore: return ("Restore down", "Önceki boyutuna getir")
-        case .quickActions: return ("Quick Actions", "Hızlı İşlemler")
-        case .captureRegion: return ("Capture Region", "Bölge Yakala")
-        case .captureRegionSub: return ("Select an area and annotate it", "Bir alan seçip üzerine not ekleyin")
-        case .captureFullscreen: return ("Capture Fullscreen", "Tam Ekran Yakala")
-        case .captureFullscreenSub: return ("Save the whole screen instantly", "Tüm ekranı anında kaydedin")
-        case .ocrCapture: return ("OCR Capture", "OCR ile Yakala")
-        case .ocrCaptureSub: return ("Extract, clean up and edit text", "Metni çıkarın, temizleyin, düzenleyin")
         case .toolSelect: return ("Select / Move", "Seç / Taşı")
         case .toolColorTitle: return ("Color", "Renk")
         case .toolWidthTitle: return ("Width", "Kalınlık")

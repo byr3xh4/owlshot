@@ -1,17 +1,20 @@
 import AppKit
 
-/// Compact charcoal main window: a left sidebar (owl, Capture / Settings) and the selected page on the right.
-/// Capture holds the four quick-action cards with their shortcut pickers; Settings the output folder, clipboard,
-/// frame rate, audio and Launch at Login.
+/// Compact charcoal main window, laid out like the Windows app: a left sidebar (owl, Capture / Shortcuts /
+/// Video & Audio / Settings) and the selected page on the right.
+/// Capture: the six action cards in a 3 × 2 grid + Quick Settings. Shortcuts: the six shortcut pickers + reset.
+/// Video & Audio: record card, audio sources, frame rate, output folder. Settings: language, login, clipboard, folder, about.
 /// Laid out by hand from the measured strings, so nothing is cut or overlaps in either language.
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     enum Page: Int, CaseIterable {
-        case capture, settings
+        case capture, shortcuts, video, settings
 
         var title: S {
             switch self {
             case .capture: return .navCapture
+            case .shortcuts: return .navShortcuts
+            case .video: return .navVideo
             case .settings: return .navSettings
             }
         }
@@ -19,6 +22,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         var symbol: String {
             switch self {
             case .capture: return "crop"
+            case .shortcuts: return "keyboard"
+            case .video: return "video"
             case .settings: return "gearshape"
             }
         }
@@ -36,10 +41,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let recorder: HotkeyRecorder
     private var chips: [HotkeyAction: PillButton] = [:]
 
+    /// Shortcut pickers on the Shortcuts page (selftest).
+    var shortcutCount: Int { chips.count }
+
     private static let pad: CGFloat = 20
     private static let gap: CGFloat = 12
     private static let headerHeight: CGFloat = 52
     private static let minContentWidth: CGFloat = 480
+    private static let cardColumns = 3
+    private static let cardInset: CGFloat = 16
+    private static let cardMinWidth: CGFloat = 196
+    private static let tileSize: CGFloat = 36
+    private static let wideCardHeight: CGFloat = 72
+    private static let badgeHeight: CGFloat = 24
+    private static let cardTitleFont = Theme.font(14, .semibold)
+    private static let cardSubFont = Theme.font(11.5)
+    private static let badgeFont = Theme.font(11.5, .medium)
 
     init(app: AppController?, config: @escaping () -> AppConfig, failed: @escaping () -> Set<HotkeyAction>) {
         self.app = app
@@ -99,6 +116,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         root.subviews.forEach { $0.removeFromSuperview() }
         chips.removeAll()
         let pad = MainWindowController.pad, gap = MainWindowController.gap
+        let inset = MainWindowController.cardInset
 
         // Sidebar: measure.
         let navFont = Theme.font(13, .medium)
@@ -107,49 +125,64 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         // Header (right of the sidebar): page title + EN/TR.
         let pageTitle = UIFactory.label(L(page.title), font: Theme.font(17, .semibold))
-        let languages = NSSegmentedControl(labels: ["EN", "TR"], trackingMode: .selectOne, target: self,
-                                           action: #selector(languageChanged(_:)))
-        languages.selectedSegment = Strings.lang == .tr ? 1 : 0
+        let languages = languageControl()
         languages.toolTip = L(.language)
-        languages.sizeToFit()
         let headerNeed = pad + pageTitle.frame.width + 24 + languages.frame.width + pad
 
-        // Capture page: measure cards.
-        let cardPad: CGFloat = 14, icon: CGFloat = 32
-        let titleFont = Theme.font(13, .semibold), subFont = Theme.font(11.5)
+        // Capture cards: widest title, hotkey badge and subtitle word decide the card width.
+        var badgeNeed: CGFloat = 0
+        for action in HotkeyAction.allCases {
+            badgeNeed = max(badgeNeed, config.hotkey(action).display.width(MainWindowController.badgeFont) + 4 + 18)
+        }
+        var cardInner = MainWindowController.cardMinWidth - inset * 2
+        cardInner = max(cardInner, MainWindowController.tileSize + 12 + badgeNeed)
+        for action in HotkeyAction.allCases {
+            cardInner = max(cardInner, L(action.cardTitle).width(MainWindowController.cardTitleFont) + 4)
+            for word in L(action.subtitle).split(separator: " ") {
+                cardInner = max(cardInner, String(word).width(MainWindowController.cardSubFont) + 4)
+            }
+        }
+        let gridNeed = pad * 2 + (cardInner + inset * 2) * CGFloat(MainWindowController.cardColumns)
+            + gap * CGFloat(MainWindowController.cardColumns - 1)
+        let record = HotkeyAction.recordVideo
+        let wideNeed = pad * 2 + inset + MainWindowController.tileSize + 14
+            + max(L(record.cardTitle).width(MainWindowController.cardTitleFont), L(record.subtitle).width(MainWindowController.cardSubFont))
+            + 4 + 12 + badgeNeed + inset
+
+        // Shortcut chips share one width.
         var chipWidth: CGFloat = 0
         for action in HotkeyAction.allCases {
             for text in [config.hotkey(action).display, L(.pressKeys), "⌃⌥⇧⌘F12"] {
                 chipWidth = max(chipWidth, PillButton(title: text, fill: Theme.bg, titleColor: Theme.text, target: nil, action: nil).frame.width)
             }
         }
-        var cardNeed = chipWidth
-        for action in HotkeyAction.allCases {
-            cardNeed = max(cardNeed, icon + 12 + max(L(action.title).width(titleFont), L(action.subtitle).width(subFont)) + 4)
-        }
-        let cardWidthNeed = cardNeed + cardPad * 2
-        let hint = UIFactory.label(L(.shortcutsHint), font: Theme.font(11), color: Theme.textMuted)
+        let hint = UIFactory.label(L(.shortcutsHint), font: Theme.font(11), color: Theme.textDim)
         let reset = PillButton(title: L(.resetDefaults), fill: Theme.surface, titleColor: Theme.textDim,
                                target: self, action: #selector(resetDefaults))
-        let footerNeed = pad + hint.frame.width + 16 + reset.frame.width + pad
 
-        // Settings page: measure rows.
-        let rows = makeRows(config)
-        let rowsNeed = rows.map { $0.need }.max() ?? 0
+        // Rows of every page (fresh controls per page).
+        let quickRows = makeQuickRows(config)
+        let shortcutRows = makeShortcutRows(config, failed: failed, chipWidth: chipWidth)
+        let videoRows = makeVideoRows(config)
+        let settingsRows = makeSettingsRows(config)
+        let rowsNeed = (quickRows + shortcutRows + videoRows + settingsRows).map { $0.need }.max() ?? 0
 
-        let contentWidth = ceil(max(MainWindowController.minContentWidth, headerNeed, pad * 2 + cardWidthNeed * 2 + gap,
-                                    pad * 2 + rowsNeed, footerNeed))
+        let contentWidth = ceil(max(MainWindowController.minContentWidth, headerNeed, gridNeed, wideNeed,
+                                    pad * 2 + rowsNeed, pad * 2 + 2 + hint.frame.width))
 
-        // Build every page (the window height fits both).
-        let capture = buildCapturePage(width: contentWidth, config: config, failed: failed, chipWidth: chipWidth,
-                                       hint: hint, reset: reset)
-        let settings = buildSettingsPage(width: contentWidth, rows: rows)
+        // Build every page (the window height fits all of them).
+        let pages = [
+            buildCapturePage(width: contentWidth, config: config, failed: failed, rows: quickRows),
+            buildShortcutsPage(width: contentWidth, rows: shortcutRows, hint: hint, reset: reset),
+            buildVideoPage(width: contentWidth, config: config, failed: failed, rows: videoRows),
+            buildSettingsPage(width: contentWidth, rows: settingsRows),
+        ]
         let headerHeight = MainWindowController.headerHeight
-        let contentHeight = max(capture.frame.height, settings.frame.height, 420)
+        let contentHeight = max(pages.map { $0.frame.height }.max() ?? 0, 420)
         let width = sidebarWidth + contentWidth
         let height = ceil(headerHeight + contentHeight)
 
-        pageView = [capture, settings][page.rawValue]
+        pageView = pages[page.rawValue]
         buildSidebar(width: sidebarWidth, height: height)
 
         pageTitle.setFrameOrigin(NSPoint(x: sidebarWidth + pad, y: 28 - pageTitle.frame.height / 2))
@@ -192,37 +225,82 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         root.addSubview(sidebar)
     }
 
-    private func buildCapturePage(width: CGFloat, config: AppConfig, failed: Set<HotkeyAction>, chipWidth: CGFloat,
-                                  hint: NSTextField, reset: PillButton) -> FlippedView {
+    // MARK: Pages
+
+    /// Six bento cards (3 × 2, Windows card order) and Quick Settings below.
+    private func buildCapturePage(width: CGFloat, config: AppConfig, failed: Set<HotkeyAction>, rows: [Row]) -> FlippedView {
         let pad = MainWindowController.pad, gap = MainWindowController.gap
+        let columns = MainWindowController.cardColumns
         let view = FlippedView()
         var y: CGFloat = 4
-        y = addSectionTitle(L(.quickActions), y: y, in: view)
-        let cardPad: CGFloat = 14
-        let cardWidth = floor((width - pad * 2 - gap) / 2)
-        let cardHeight: CGFloat = cardPad + 34 + 12 + PillButton.height + cardPad
-        for (index, action) in HotkeyAction.allCases.enumerated() {
-            let column = CGFloat(index % 2), row = CGFloat(index / 2)
-            let frame = NSRect(x: pad + column * (cardWidth + gap), y: y + row * (cardHeight + gap), width: cardWidth, height: cardHeight)
-            view.addSubview(makeCard(action, frame: frame, hotkey: config.hotkey(action), chipWidth: chipWidth,
-                                     failed: failed.contains(action)))
+        let cardWidth = floor((width - pad * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns))
+        let cards = HotkeyAction.cardOrder.map {
+            makeBentoCard($0, width: cardWidth, hotkey: config.hotkey($0), failed: failed.contains($0))
         }
-        y += cardHeight * 2 + gap + 16
+        let cardHeight = cards.map { $0.frame.height }.max() ?? 0
+        for (index, card) in cards.enumerated() {
+            card.frame = NSRect(x: pad + CGFloat(index % columns) * (cardWidth + gap),
+                                y: y + CGFloat(index / columns) * (cardHeight + gap), width: cardWidth, height: cardHeight)
+            view.addSubview(card)
+        }
+        let gridRows = (cards.count + columns - 1) / columns
+        y += CGFloat(gridRows) * cardHeight + CGFloat(max(0, gridRows - 1)) * gap + 22
+        y = addSectionTitle(L(.quickSettings), y: y, in: view)
+        y = addRowsBox(rows, y: y, width: width, in: view)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
+        return view
+    }
 
-        hint.setFrameOrigin(NSPoint(x: pad, y: y + (PillButton.height - hint.frame.height) / 2))
-        reset.setFrameOrigin(NSPoint(x: width - pad - reset.frame.width, y: y))
+    private func buildShortcutsPage(width: CGFloat, rows: [Row], hint: NSTextField, reset: PillButton) -> FlippedView {
+        let pad = MainWindowController.pad
+        let view = FlippedView()
+        var y: CGFloat = 4
+        y = addSectionTitle(L(.shortcuts), y: y, in: view)
+        hint.setFrameOrigin(NSPoint(x: pad + 2, y: y))
         view.addSubview(hint)
+        y += hint.frame.height + 12
+        y = addRowsBox(rows, y: y, width: width, in: view)
+        reset.setFrameOrigin(NSPoint(x: pad, y: y))
         view.addSubview(reset)
         y += PillButton.height + 18
         view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
         return view
     }
 
-    private func buildSettingsPage(width: CGFloat, rows: [Row]) -> FlippedView {
+    private func buildVideoPage(width: CGFloat, config: AppConfig, failed: Set<HotkeyAction>, rows: [Row]) -> FlippedView {
         let pad = MainWindowController.pad
         let view = FlippedView()
         var y: CGFloat = 4
+        let card = makeWideCard(.recordVideo, width: width - pad * 2, hotkey: config.hotkey(.recordVideo),
+                                failed: failed.contains(.recordVideo))
+        card.setFrameOrigin(NSPoint(x: pad, y: y))
+        view.addSubview(card)
+        y = card.frame.maxY + 22
+        y = addSectionTitle(L(.audioSources), y: y, in: view)
+        y = addRowsBox(rows, y: y, width: width, in: view)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
+        return view
+    }
+
+    private func buildSettingsPage(width: CGFloat, rows: [Row]) -> FlippedView {
+        let view = FlippedView()
+        var y: CGFloat = 4
         y = addSectionTitle(L(.settingsTitle), y: y, in: view)
+        y = addRowsBox(rows, y: y, width: width, in: view)
+        view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
+        return view
+    }
+
+    private func addSectionTitle(_ text: String, y: CGFloat, in view: NSView) -> CGFloat {
+        let label = UIFactory.label(text.uppercased(with: Strings.lang.locale), font: Theme.font(11, .semibold), color: Theme.textMuted)
+        label.setFrameOrigin(NSPoint(x: MainWindowController.pad + 2, y: y))
+        view.addSubview(label)
+        return y + label.frame.height + 8
+    }
+
+    /// Rounded surface box with the rows separated by hairlines; returns the y below it.
+    private func addRowsBox(_ rows: [Row], y: CGFloat, width: CGFloat, in view: NSView) -> CGFloat {
+        let pad = MainWindowController.pad
         let box = RoundedBox(frame: NSRect(x: pad, y: y, width: width - pad * 2, height: 10), fill: Theme.surface, radius: 12)
         var rowY: CGFloat = 0
         for (index, row) in rows.enumerated() {
@@ -238,86 +316,189 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         box.setFrameSize(NSSize(width: box.frame.width, height: rowY))
         view.addSubview(box)
-        y += rowY + 18
-        view.frame = NSRect(x: 0, y: 0, width: width, height: ceil(y))
-        return view
+        return y + rowY + 18
     }
 
-    private func addSectionTitle(_ text: String, y: CGFloat, in view: NSView) -> CGFloat {
-        let label = UIFactory.label(text.uppercased(with: Strings.lang.locale), font: Theme.font(11, .semibold), color: Theme.textMuted)
-        label.setFrameOrigin(NSPoint(x: MainWindowController.pad + 2, y: y))
-        view.addSubview(label)
-        return y + label.frame.height + 8
-    }
+    // MARK: Cards
 
-    private func makeCard(_ action: HotkeyAction, frame: NSRect, hotkey: Hotkey, chipWidth: CGFloat, failed: Bool) -> NSView {
-        let card = ActionCard(rect: frame)
+    /// Bento card: icon tile and shortcut badge on top, title and (wrapped) subtitle below. Click runs the action.
+    private func makeBentoCard(_ action: HotkeyAction, width: CGFloat, hotkey: Hotkey, failed: Bool) -> ActionCard {
+        let inset = MainWindowController.cardInset
+        let card = ActionCard(rect: NSRect(x: 0, y: 0, width: width, height: 100))
         card.onClick = { [weak self] in self?.app?.perform(action) }
         card.toolTip = L(action.subtitle)
+        let tile = makeTile(action, origin: NSPoint(x: inset, y: inset))
+        card.addSubview(tile)
+        let badge = hotkeyBadge(hotkey, failed: failed)
+        badge.setFrameOrigin(NSPoint(x: width - inset - badge.frame.width, y: tile.frame.midY - badge.frame.height / 2))
+        card.addSubview(badge)
 
-        let iconBox = RoundedBox(frame: NSRect(x: 14, y: 14, width: 32, height: 32), fill: Theme.coral.withAlphaComponent(0.16),
-                                 stroke: nil, radius: 8)
-        if let symbol = UIFactory.symbol(action.symbol, size: 15, color: Theme.coral) {
-            let image = NSImageView(image: symbol)
-            image.frame = iconBox.bounds
-            image.imageScaling = .scaleNone
-            iconBox.addSubview(image)
-        }
-        card.addSubview(iconBox)
-
-        let title = UIFactory.label(L(action.title), font: Theme.font(13, .semibold))
-        title.setFrameOrigin(NSPoint(x: 58, y: 13))
-        let subtitle = UIFactory.label(L(action.subtitle), font: Theme.font(11.5), color: Theme.textDim)
-        subtitle.setFrameOrigin(NSPoint(x: 58, y: title.frame.maxY + 2))
+        let title = UIFactory.label(L(action.cardTitle), font: MainWindowController.cardTitleFont)
+        title.setFrameOrigin(NSPoint(x: inset, y: tile.frame.maxY + 12))
         card.addSubview(title)
-        card.addSubview(subtitle)
-
-        let chip = PillButton(title: hotkey.display, fill: Theme.bg, titleColor: failed ? Theme.stop : Theme.text,
-                              target: self, action: #selector(chipClicked(_:)))
-        chip.minWidth = chipWidth
-        chip.sizeToIntrinsic()
-        chip.toolTip = failed ? L(.toastHotkeyFailTitle) : L(.tipChangeShortcut)
-        chip.setFrameOrigin(NSPoint(x: 14, y: frame.height - 14 - PillButton.height))
-        card.addSubview(chip)
-        chips[action] = chip
+        var y = title.frame.maxY + 3
+        let subFont = MainWindowController.cardSubFont
+        for line in MainWindowController.wrap(L(action.subtitle), font: subFont, width: width - inset * 2 - 4) {
+            let label = UIFactory.label(line, font: subFont, color: Theme.textDim)
+            label.setFrameOrigin(NSPoint(x: inset, y: y))
+            card.addSubview(label)
+            y = label.frame.maxY
+        }
+        card.setFrameSize(NSSize(width: width, height: ceil(y + inset)))
         return card
     }
 
-    // MARK: Settings rows
+    /// Full-width card (Windows `Card`): tile, title + subtitle, shortcut badge on the right.
+    private func makeWideCard(_ action: HotkeyAction, width: CGFloat, hotkey: Hotkey, failed: Bool) -> ActionCard {
+        let inset = MainWindowController.cardInset, height = MainWindowController.wideCardHeight
+        let card = ActionCard(rect: NSRect(x: 0, y: 0, width: width, height: height))
+        card.onClick = { [weak self] in self?.app?.perform(action) }
+        card.toolTip = L(action.subtitle)
+        let tile = makeTile(action, origin: NSPoint(x: inset, y: (height - MainWindowController.tileSize) / 2))
+        card.addSubview(tile)
+        let textX = tile.frame.maxX + 14
+        let title = UIFactory.label(L(action.cardTitle), font: MainWindowController.cardTitleFont)
+        title.setFrameOrigin(NSPoint(x: textX, y: height / 2 - title.frame.height - 1))
+        let sub = UIFactory.label(L(action.subtitle), font: MainWindowController.cardSubFont, color: Theme.textDim)
+        sub.setFrameOrigin(NSPoint(x: textX, y: height / 2 + 1))
+        card.addSubview(title)
+        card.addSubview(sub)
+        let badge = hotkeyBadge(hotkey, failed: failed)
+        badge.setFrameOrigin(NSPoint(x: width - inset - badge.frame.width, y: (height - badge.frame.height) / 2))
+        card.addSubview(badge)
+        return card
+    }
+
+    private func makeTile(_ action: HotkeyAction, origin: NSPoint) -> RoundedBox {
+        let side = MainWindowController.tileSize
+        let tile = RoundedBox(frame: NSRect(origin: origin, size: NSSize(width: side, height: side)),
+                              fill: Theme.coral.withAlphaComponent(0.16), stroke: nil, radius: 9)
+        if let symbol = UIFactory.symbol(action.symbol, size: 16, color: Theme.coral) {
+            let image = NSImageView(image: symbol)
+            image.frame = tile.bounds
+            image.imageScaling = .scaleNone
+            tile.addSubview(image)
+        }
+        return tile
+    }
+
+    /// Read-only shortcut pill (shortcuts are changed on the Shortcuts page, as on Windows). Red when unavailable.
+    private func hotkeyBadge(_ hotkey: Hotkey, failed: Bool) -> RoundedBox {
+        let height = MainWindowController.badgeHeight
+        let label = UIFactory.label(hotkey.display, font: MainWindowController.badgeFont, color: failed ? Theme.stop : Theme.textDim)
+        let box = RoundedBox(frame: NSRect(x: 0, y: 0, width: ceil(label.frame.width + 18), height: height),
+                             fill: Theme.bg, stroke: Theme.border, radius: height / 2)
+        label.setFrameOrigin(NSPoint(x: 9, y: (height - label.frame.height) / 2))
+        box.addSubview(label)
+        if failed { box.toolTip = L(.toastHotkeyFailTitle) }
+        return box
+    }
+
+    /// Greedy word wrap so every line fits `width` (each line becomes its own single-line label).
+    static func wrap(_ text: String, font: NSFont, width: CGFloat) -> [String] {
+        var lines: [String] = []
+        var current = ""
+        for word in text.split(separator: " ").map(String.init) {
+            let candidate = current.isEmpty ? word : current + " " + word
+            if current.isEmpty || candidate.width(font) <= width {
+                current = candidate
+            } else {
+                lines.append(current)
+                current = word
+            }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
+
+    // MARK: Rows
 
     @MainActor
     private struct Row {
         let title: String
         let subtitle: String?
         let subtitleMayTruncate: Bool
-        let control: NSView
+        let control: NSView?
         var need: CGFloat {
             let titleWidth = title.width(Theme.font(13, .medium)) + 4
             let subWidth = subtitleMayTruncate ? 120 : (subtitle?.width(Theme.font(11.5)) ?? 0) + 4
-            return 16 + max(titleWidth, subWidth) + 24 + control.frame.width + 16
+            return 16 + max(titleWidth, subWidth) + 24 + (control?.frame.width ?? 0) + 16
         }
     }
 
-    private func makeRows(_ config: AppConfig) -> [Row] {
+    private func folderRow(_ config: AppConfig) -> Row {
         let choose = PillButton(title: L(.chooseButton), fill: Theme.surfaceHi, titleColor: Theme.text,
                                 target: self, action: #selector(chooseFolder))
+        let folder = (config.saveFolder as NSString).abbreviatingWithTildeInPath
+        return Row(title: L(.outputFolder), subtitle: folder, subtitleMayTruncate: true, control: choose)
+    }
+
+    private func micRow(_ config: AppConfig) -> Row {
+        Row(title: L(.includeMic), subtitle: nil, subtitleMayTruncate: false,
+            control: toggle(config.microphone, #selector(micToggled(_:))))
+    }
+
+    private func systemAudioRow(_ config: AppConfig) -> Row {
+        Row(title: L(.systemAudio), subtitle: nil, subtitleMayTruncate: false,
+            control: toggle(config.systemAudio, #selector(systemAudioToggled(_:))))
+    }
+
+    private func makeQuickRows(_ config: AppConfig) -> [Row] {
+        [
+            micRow(config),
+            systemAudioRow(config),
+            Row(title: L(.copyToClipboard), subtitle: nil, subtitleMayTruncate: false,
+                control: toggle(config.copyToClipboard, #selector(copyToggled(_:)))),
+            folderRow(config),
+        ]
+    }
+
+    private func makeShortcutRows(_ config: AppConfig, failed: Set<HotkeyAction>, chipWidth: CGFloat) -> [Row] {
+        HotkeyAction.allCases.map { action in
+            let isFailed = failed.contains(action)
+            let chip = PillButton(title: config.hotkey(action).display, fill: Theme.bg,
+                                  titleColor: isFailed ? Theme.stop : Theme.text, target: self, action: #selector(chipClicked(_:)))
+            chip.minWidth = chipWidth
+            chip.sizeToIntrinsic()
+            chip.toolTip = isFailed ? L(.toastHotkeyFailTitle) : L(.tipChangeShortcut)
+            chips[action] = chip
+            return Row(title: L(action.title), subtitle: nil, subtitleMayTruncate: false, control: chip)
+        }
+    }
+
+    private func makeVideoRows(_ config: AppConfig) -> [Row] {
         let fps = NSSegmentedControl(labels: AppConfig.supportedFPS.map { String(format: L(.fpsFormat), $0) },
                                      trackingMode: .selectOne, target: self, action: #selector(fpsChanged(_:)))
         fps.selectedSegment = AppConfig.supportedFPS.firstIndex(of: config.videoFPS) ?? 1
         fps.sizeToFit()
-        let folder = (config.saveFolder as NSString).abbreviatingWithTildeInPath
         return [
-            Row(title: L(.outputFolder), subtitle: folder, subtitleMayTruncate: true, control: choose),
-            Row(title: L(.copyToClipboard), subtitle: L(.copyToClipboardSub), subtitleMayTruncate: false,
-                control: toggle(config.copyToClipboard, #selector(copyToggled(_:)))),
-            Row(title: L(.frameRate), subtitle: L(.videoFormatValue), subtitleMayTruncate: false, control: fps),
-            Row(title: L(.systemAudio), subtitle: nil, subtitleMayTruncate: false,
-                control: toggle(config.systemAudio, #selector(systemAudioToggled(_:)))),
-            Row(title: L(.includeMic), subtitle: nil, subtitleMayTruncate: false,
-                control: toggle(config.microphone, #selector(micToggled(_:)))),
+            micRow(config),
+            systemAudioRow(config),
+            Row(title: L(.frameRate), subtitle: L(.videoFormat) + ": " + L(.videoFormatValue), subtitleMayTruncate: false, control: fps),
+            folderRow(config),
+        ]
+    }
+
+    private func makeSettingsRows(_ config: AppConfig) -> [Row] {
+        [
+            Row(title: L(.language), subtitle: L(.languageSub), subtitleMayTruncate: false, control: languageControl()),
             Row(title: L(.launchAtLogin), subtitle: L(.launchAtLoginSub), subtitleMayTruncate: false,
                 control: toggle(config.launchAtLogin, #selector(launchAtLoginToggled(_:)))),
+            Row(title: L(.copyToClipboard), subtitle: L(.copyToClipboardSub), subtitleMayTruncate: false,
+                control: toggle(config.copyToClipboard, #selector(copyToggled(_:)))),
+            folderRow(config),
+            Row(title: "Owlshot v\(AppEnv.version)",
+                subtitle: L(.configFile) + ":  " + (ConfigStore.shared.url.path as NSString).abbreviatingWithTildeInPath,
+                subtitleMayTruncate: true, control: nil),
         ]
+    }
+
+    private func languageControl() -> NSSegmentedControl {
+        let languages = NSSegmentedControl(labels: ["EN", "TR"], trackingMode: .selectOne, target: self,
+                                           action: #selector(languageChanged(_:)))
+        languages.selectedSegment = Strings.lang == .tr ? 1 : 0
+        languages.sizeToFit()
+        return languages
     }
 
     private func toggle(_ on: Bool, _ action: Selector) -> NSSwitch {
@@ -333,8 +514,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let height: CGFloat = row.subtitle == nil ? 44 : 56
         let view = FlippedView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let title = UIFactory.label(row.title, font: Theme.font(13, .medium))
-        let control = row.control
-        control.setFrameOrigin(NSPoint(x: width - 16 - control.frame.width, y: (height - control.frame.height) / 2))
+        if let control = row.control {
+            control.setFrameOrigin(NSPoint(x: width - 16 - control.frame.width, y: (height - control.frame.height) / 2))
+            view.addSubview(control)
+        }
         if let text = row.subtitle {
             title.setFrameOrigin(NSPoint(x: 16, y: 10))
             let sub = UIFactory.label(text, font: Theme.font(11.5), color: Theme.textDim)
@@ -342,7 +525,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 sub.identifier = LayoutAudit.mayTruncate
                 sub.lineBreakMode = .byTruncatingMiddle
                 sub.toolTip = text
-                sub.frame.size.width = min(sub.frame.width, control.frame.minX - 24 - 16)
+                let right = row.control.map { $0.frame.minX - 24 } ?? width - 16
+                sub.frame.size.width = min(sub.frame.width, right - 16)
             }
             sub.setFrameOrigin(NSPoint(x: 16, y: title.frame.maxY + 2))
             view.addSubview(sub)
@@ -350,7 +534,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             title.setFrameOrigin(NSPoint(x: 16, y: (height - title.frame.height) / 2))
         }
         view.addSubview(title)
-        view.addSubview(control)
         return view
     }
 
@@ -405,6 +588,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     @objc private func copyToggled(_ sender: NSSwitch) {
         app?.updateConfig { $0.copyToClipboard = sender.state == .on }
+        refresh()
     }
 
     @objc private func fpsChanged(_ sender: NSSegmentedControl) {
@@ -414,10 +598,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     @objc private func systemAudioToggled(_ sender: NSSwitch) {
         app?.updateConfig { $0.systemAudio = sender.state == .on }
+        refresh()
     }
 
     @objc private func micToggled(_ sender: NSSwitch) {
         app?.updateConfig { $0.microphone = sender.state == .on }
+        refresh()
     }
 
     @objc private func launchAtLoginToggled(_ sender: NSSwitch) {

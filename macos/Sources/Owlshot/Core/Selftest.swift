@@ -87,7 +87,7 @@ enum SelfTest {
         config.videoFPS = 30
         config.microphone = true
         config.saveFolder = dir.path
-        config.setHotkey(Hotkey(keyCode: UInt32(kVK_F5), modifiers: 0), for: .ocrCapture)
+        config.setHotkey(Hotkey(keyCode: UInt32(kVK_F5), modifiers: 0), for: .ocrEditor)
         store.replace(with: config)
         let saved = store.save()
         let reread = ConfigStore(url: store.url)
@@ -115,6 +115,10 @@ enum SelfTest {
         }
         let parsed = keyEvent(keyCode: UInt16(kVK_ANSI_4), flags: [.control, .shift]).flatMap { Hotkey(event: $0) }
         let plain = keyEvent(keyCode: UInt16(kVK_ANSI_4), flags: []).flatMap { Hotkey(event: $0) }
+        r.check("core", "six shortcuts in Windows order", HotkeyAction.allCases.map { $0.rawValue }
+                    == ["captureRegion", "recordVideo", "pin", "colorPicker", "ocrQuick", "ocrEditor"]
+                    && Set(HotkeyAction.cardOrder) == Set(HotkeyAction.allCases) && HotkeyAction.cardOrder.count == 6,
+                "capture, record, pin, color picker, quick OCR, OCR editor")
         r.check("core", "hotkey capture from key events", parsed == HotkeyAction.captureRegion.defaultHotkey && plain == nil,
                 "⌃⇧4 accepted, plain 4 refused")
 
@@ -123,9 +127,9 @@ enum SelfTest {
             let tray = TrayController(hotkeys: AppConfig.defaults.hotkeyMap) { _ in }
             let titles = tray.menu?.items.filter { !$0.isSeparatorItem }.map { $0.title } ?? []
             tray.remove()
-            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == 7 && !titles.contains(""), titles.joined(separator: " | "))
+            r.check("core", "menu bar menu \(lang.rawValue)", titles.count == HotkeyAction.allCases.count + 3 && !titles.contains(""), titles.joined(separator: " | "))
             let toast = Toast.makeContent(title: L(.toastHotkeyFailTitle),
-                                          text: L(.toastHotkeyFailText) + L(.captureRegion) + " (⌃⇧4)", accent: Theme.stop)
+                                          text: L(.toastHotkeyFailText) + L(.screenshot) + " (⌃⇧4)", accent: Theme.stop)
             r.audit("core", "toast \(lang.rawValue)", toast)
         }
         Toast.shared.show("selftest")
@@ -161,6 +165,15 @@ enum SelfTest {
             r.audit("ui", "main window \(lang.rawValue) long values + failed shortcuts", stressed.root)
             stressed.window.close()
 
+            r.check("ui", "main window \(lang.rawValue) sidebar tabs", MainWindowController.Page.allCases.map { L($0.title) }
+                        == [L(.navCapture), L(.navShortcuts), L(.navVideo), L(.navSettings)],
+                    MainWindowController.Page.allCases.map { L($0.title) }.joined(separator: " | "))
+            let cards = normal.pageView.subviews.compactMap { $0 as? ActionCard }
+            let columns = Set(cards.map { Int($0.frame.minX) }).count, rows = Set(cards.map { Int($0.frame.minY) }).count
+            r.check("ui", "main window \(lang.rawValue) capture grid", cards.count == 6 && columns == 3 && rows == 2,
+                    "\(cards.count) cards, \(columns) × \(rows)")
+            r.check("ui", "main window \(lang.rawValue) shortcut pickers", normal.shortcutCount == HotkeyAction.allCases.count,
+                    "\(normal.shortcutCount) pickers")
             for page in MainWindowController.Page.allCases {
                 normal.select(page)
                 r.audit("ui", "main window \(lang.rawValue) page \(page)", normal.root)
@@ -188,20 +201,30 @@ enum SelfTest {
         controller.settings = OverlaySettings(saveFolder: tempDirectory().path, copyOnSave: false)
         for lang in Lang.allCases {
             Strings.lang = lang
-            for (mode, name) in [(OverlayMode.capture, "capture"), (OverlayMode.ocr, "ocr"), (OverlayMode.video, "video")] {
+            for (mode, name) in [(OverlayMode.capture, "capture"), (OverlayMode.ocr, "ocr"), (OverlayMode.video, "video"),
+                                 (OverlayMode.pin, "pin"), (OverlayMode.colorPicker, "color picker")] {
                 let view = controller.makeTestPanel(image: image, frame: frame, mode: mode).overlay
                 view.testSetMouse(CGPoint(x: 640, y: 400))
                 r.audit("overlay", "\(name) hint \(lang.rawValue)", view)
                 view.testSelect(CGRect(x: 100, y: 50, width: 600, height: 400))
                 if mode == .capture { view.testOpenColors() }
                 r.audit("overlay", "\(name) dock \(lang.rawValue)", view)
-                if mode != .ocr {
+                if mode == .ocr || mode == .colorPicker {
+                    r.check("overlay", "\(name) has no dock \(lang.rawValue)", view.dock == nil && view.hint != nil)
+                } else {
                     let inside = view.dock.map { view.bounds.contains($0.frame) } ?? false
                     r.check("overlay", "\(name) dock on screen \(lang.rawValue)", inside, view.dock.map { "\($0.frame)" } ?? "no dock")
                 }
                 controller.close()
             }
         }
+
+        let pinView = controller.makeTestPanel(image: image, frame: frame, mode: .pin).overlay
+        let pickerView = controller.makeTestPanel(image: image, frame: frame, mode: .colorPicker).overlay
+        let picked = pickerView.colorAt(CGPoint(x: 105, y: 55))?.hexString ?? "none"
+        r.check("overlay", "pin and color picker modes", pinView.annotates && !pickerView.annotates && picked == "#3CD094",
+                "pin annotates, picker samples \(picked)")
+        controller.close()
 
         let view = controller.makeTestPanel(image: image, frame: frame, mode: .capture).overlay
         r.check("overlay", "retina scale", view.scale == 2, "\(view.scale) px/pt")

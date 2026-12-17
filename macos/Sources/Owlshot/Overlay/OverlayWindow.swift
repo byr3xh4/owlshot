@@ -5,6 +5,8 @@ enum OverlayMode {
     case capture   // select, annotate, copy / save / pin
     case ocr       // select, then recognize
     case video     // select, then record
+    case pin       // select, annotate, then pin (Return / double-click)
+    case colorPicker   // click or C copies the HEX colour under the pointer
 }
 
 /// The area chosen for a recording.
@@ -186,6 +188,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// Capture and Pin select + annotate (Windows `Annotating()`).
+    var annotates: Bool { mode == .capture || mode == .pin }
+
     private var currentColor: NSColor { Theme.annotationColors[colorIndex] }
     private var currentWidth: CGFloat { Theme.strokeWidths[widthIndex] }
 
@@ -203,9 +208,10 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         hint = nil
         let text: S
         switch mode {
-        case .capture: text = .ovHint
+        case .capture, .pin: text = .ovHint
         case .ocr: text = .ocrHint
         case .video: text = .ovVideoHint
+        case .colorPicker: text = .ovColorHint
         }
         let label = UIFactory.label(L(text), font: Theme.font(12, .medium), color: Theme.text)
         let box = RoundedBox(frame: NSRect(x: 0, y: 0, width: label.frame.width + 28, height: 32),
@@ -241,7 +247,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private func showDock() {
-        guard mode != .ocr else { return }
+        guard mode != .ocr, mode != .colorPicker else { return }
         if dock == nil {
             let newDock = AnnotationDock(kind: mode == .video ? .record : .annotate, delegate: self)
             newDock.rebuild(activeTool: tool, color: currentColor)
@@ -303,15 +309,19 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         mouse = p
         commitText()
         closeColorPopover()
+        if mode == .colorPicker {
+            copyColorUnderMouse()
+            return
+        }
         guard let sel = selection else {
             beginSelecting(at: p)
             return
         }
-        if mode == .capture, event.clickCount == 2, sel.contains(p) {
-            copyAndClose()
+        if annotates, event.clickCount == 2, sel.contains(p) {
+            primaryAction()
             return
         }
-        guard mode == .capture else {
+        guard annotates else {
             if sel.contains(p) {
                 drag = .movingSelection(start: p, original: sel, originalAnnotations: annotations)
             } else {
@@ -473,8 +483,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     private func primaryAction() {
         switch mode {
         case .capture: if selection != nil { copyAndClose() }
+        case .pin: if selection != nil { pinAndClose() }
         case .video: if selection != nil { startRecording() }
-        case .ocr: break
+        case .ocr, .colorPicker: break
         }
     }
 
@@ -488,7 +499,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private func copyAndClose() {
-        guard mode == .capture, let sel = selection, let composed = composedImage() else { return }
+        guard annotates, let sel = selection, let composed = composedImage() else { return }
         if Output.copy(image: composed, pointSize: sel.size) {
             Toast.shared.show(L(.toastCopiedTitle), L(.toastCopiedText))
         } else {
@@ -498,7 +509,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private func saveAndClose() {
-        guard mode == .capture, let sel = selection, let composed = composedImage() else { return }
+        guard annotates, let sel = selection, let composed = composedImage() else { return }
         let settings = controller?.settings ?? OverlaySettings(saveFolder: AppConfig.defaultSaveFolder, copyOnSave: false)
         if let url = Output.savePNG(composed, folder: settings.saveFolder) {
             if settings.copyOnSave { Output.copy(image: composed, pointSize: sel.size) }
@@ -510,7 +521,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private func pinAndClose() {
-        guard mode == .capture, let sel = selection, let composed = composedImage() else { return }
+        guard annotates, let sel = selection, let composed = composedImage() else { return }
         PinWindow.create(image: composed, frame: globalRect(of: sel),
                          saveFolder: controller?.settings.saveFolder ?? AppConfig.defaultSaveFolder)
         controller?.finish(.done)
@@ -640,12 +651,13 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private var showsLoupe: Bool {
+        if mode == .colorPicker { return true }
         if case .selecting = drag { return true }
         return selection == nil
     }
 
     private func drawHandles(_ sel: CGRect) {
-        guard mode != .capture || tool == .select else { return }
+        guard !annotates || tool == .select else { return }
         Theme.coral.setFill()
         for p in [CGPoint(x: sel.minX, y: sel.minY), CGPoint(x: sel.maxX, y: sel.minY),
                   CGPoint(x: sel.minX, y: sel.maxY), CGPoint(x: sel.maxX, y: sel.maxY)] {
