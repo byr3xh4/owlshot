@@ -670,7 +670,8 @@ final class SidebarItem: FlippedView {
         let color = active ? Theme.coral : Theme.icon
         if let image = UIFactory.symbol(symbol, size: 14, color: color) {
             let icon = NSImageView(image: image)
-            icon.frame = NSRect(x: 14, y: (frame.height - 20) / 2, width: 20, height: 20)
+            // 24 pt box: wide symbols (keyboard, video) are ~22 pt at 14 pt.
+            icon.frame = NSRect(x: 12, y: (frame.height - 24) / 2, width: 24, height: 24)
             icon.imageScaling = .scaleNone
             addSubview(icon)
         }
