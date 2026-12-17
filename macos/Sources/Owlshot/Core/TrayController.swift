@@ -80,7 +80,7 @@ final class TrayController: NSObject {
         open.target = self
         open.tag = 30
         menu.addItem(open)
-        let guide = NSMenuItem(title: L(.trayGuide), action: #selector(menuAction(_:)), keyEquivalent: "")
+        let guide = NSMenuItem(title: L(.navGuide), action: #selector(menuAction(_:)), keyEquivalent: "")
         guide.target = self
         guide.tag = 31
         menu.addItem(guide)

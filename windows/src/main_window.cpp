@@ -43,10 +43,10 @@ constexpr UINT kReleaseIdleMs = 1200;
 
 enum Hit : int {
     HNone = 0, HClose, HMax, HMin, HTrayInd,
-    HNav0, HNav1, HNav2, HNav3,
+    HNav0, HNav1, HNav2, HNav3, HNav4,
     HCardCapture, HCardRecord, HCardOcrQuick, HCardOcrEditor, HCardPin, HCardColor,
     HKey0, HKeyLast = HKey0 + kHotkeyCount - 1,
-    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset, HGuide,
+    HMic, HSys, HCopy, HStartup, HFolder, HLangEN, HLangTR, HReset,
 };
 
 struct State {
@@ -290,11 +290,11 @@ void ToggleRow(float left, float right, float cy, Icon icon, S label, bool on, i
     AddHit(gfx::R(left, cy - 16.0f, right, cy + 16.0f), id);
 }
 
-enum class RowKind { Switch, Lang, Path, Value, Action, None };
+enum class RowKind { Switch, Lang, Path, Value, None };
 
 void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, bool on, int id, const wchar_t* value = nullptr) {
     D2D1_RECT_F r = gfx::R(kX0, y, X1(), y + 60.0f);
-    const bool hot = id != HNone && Hovered(id) && (kind == RowKind::Switch || kind == RowKind::Action);
+    const bool hot = id != HNone && Hovered(id) && kind == RowKind::Switch;
     gfx::FillRound(g.rt.Get(), r, 10.0f, B(hot ? theme::SurfaceHi : theme::Surface));
     gfx::StrokeRound(g.rt.Get(), gfx::Inflate(r, -0.5f), 9.5f, B(theme::Border));
     const float cy = y + 30.0f;
@@ -324,15 +324,6 @@ void SettingRow(float y, Icon icon, S title, const wchar_t* sub, RowKind kind, b
             gfx::Text(g.rt.Get(), g.fSmall.Get(), value, gfx::R(X1() - 18.0f - w - 2.0f, y, X1() - 16.0f, y + 60.0f), B(theme::TextDim));
         }
         break;
-    case RowKind::Action:
-        if (value) {
-            const float w = gfx::TextWidth(g.fCenter.Get(), value) + 36.0f;
-            const D2D1_RECT_F b = gfx::R(X1() - 18.0f - w, cy - 16.0f, X1() - 18.0f, cy + 16.0f);
-            gfx::FillRound(g.rt.Get(), b, 7.0f, B(hot ? theme::Accent : theme::SurfaceHi));
-            gfx::Text(g.rt.Get(), g.fCenter.Get(), value, b, B(hot ? theme::Bg : theme::Text));
-        }
-        AddHit(r, id);
-        break;
     case RowKind::None:
         break;
     }
@@ -352,9 +343,9 @@ void DrawSidebar() {
     }
     gfx::Text(g.rt.Get(), g.fLogo.Get(), L"owlshot", gfx::R(72.0f, 26.0f, kSidebar - 8.0f, 64.0f), B(theme::Text));
 
-    static constexpr Icon icons[4] = { Icon::Crop, Icon::Keyboard, Icon::Video, Icon::Gear };
-    static constexpr S labels[4] = { S::NavCapture, S::NavShortcuts, S::NavVideo, S::NavSettings };
-    for (int i = 0; i < 4; ++i) {
+    static constexpr Icon icons[5] = { Icon::Crop, Icon::Keyboard, Icon::Video, Icon::Gear, Icon::Info };
+    static constexpr S labels[5] = { S::NavCapture, S::NavShortcuts, S::NavVideo, S::NavSettings, S::NavGuide };
+    for (int i = 0; i < 5; ++i) {
         const float top = 104.0f + 50.0f * static_cast<float>(i);
         D2D1_RECT_F r = gfx::R(24.0f, top, kSidebar - 14.0f, top + 42.0f);
         const bool active = static_cast<int>(g.page) == i;
@@ -485,9 +476,95 @@ float PageSettings() {
     SettingRow(204.0f, Icon::Clipboard, S::CopyToClipboard, T(S::CopyToClipboardSub), RowKind::Switch, c.autoCopy, HCopy);
     SettingRow(274.0f, Icon::Folder, S::OutputFolder, nullptr, RowKind::Path, false, HFolder);
     std::wstring about = std::wstring(T(S::ConfigFile)) + L":  " + Config_Path();
-    SettingRow(344.0f, Icon::Keyboard, S::TrayGuide, T(S::GuideSub), RowKind::Action, false, HGuide, T(S::GuideOpen));
-    SettingRow(414.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
-    return 474.0f;
+    SettingRow(344.0f, Icon::Info, S::TitleVersion, about.c_str(), RowKind::None, false, HNone);
+    return 404.0f;
+}
+
+// Guide: friendly section cards, [disc icon] title / wrapped body / shortcut chips. Card height follows the
+// measured body text, so nothing is ever cut in either language or at the minimum width.
+float GuideBodyHeight(IDWriteTextFormat* fmt, const std::wstring& text, float width) {
+    ComPtr<IDWriteTextLayout> layout;
+    if (!fmt || FAILED(gfx::DW()->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), fmt, width, 10000.0f, &layout)))
+        return 20.0f;
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    return std::ceil(m.height);
+}
+
+float PageGuide() {
+    struct Section { Icon icon; S title, body; int keys[2]; };
+    static constexpr Section kSections[] = {
+        { Icon::Camera,   S::Guide1Title, S::Guide1Body, { static_cast<int>(HotkeyId::Capture), -1 } },
+        { Icon::Pen,      S::Guide2Title, S::Guide2Body, { -1, -1 } },
+        { Icon::Ocr,      S::Guide3Title, S::Guide3Body, { static_cast<int>(HotkeyId::OcrQuick), static_cast<int>(HotkeyId::OcrEditor) } },
+        { Icon::Video,    S::Guide4Title, S::Guide4Body, { static_cast<int>(HotkeyId::Record), -1 } },
+        { Icon::Keyboard, S::Guide5Title, S::Guide5Body, { static_cast<int>(HotkeyId::Pin), static_cast<int>(HotkeyId::ColorPicker) } },
+    };
+    static constexpr S kKeyLabels[kHotkeyCount] = { S::Screenshot, S::ScreenVideo, S::PinToScreen, S::ColorPicker, S::OcrQuick, S::OcrEditor };
+
+    Heading(64.0f, S::NavGuide);
+    gfx::Text(g.rt.Get(), g.fSmall.Get(), T(S::GuideSub), gfx::R(kX0 + 10.0f, 92.0f, X1(), 114.0f), B(theme::TextDim));
+
+    ComPtr<IDWriteTextFormat> wrap = gfx::Font(13.5f);
+    if (wrap) {
+        wrap->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        wrap->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
+    const float textX = kX0 + 78.0f, textR = X1() - 20.0f;
+    float y = 130.0f;
+    for (const Section& s : kSections) {
+        const std::wstring body = T(s.body);
+        const float bodyH = GuideBodyHeight(wrap.Get(), body, textR - textX);
+
+        // Chips flow onto extra rows when they do not fit side by side.
+        struct Chip { std::wstring label, key; float w; };
+        std::vector<Chip> chips;
+        for (int id : s.keys) {
+            if (id < 0) continue;
+            const Hotkey& hk = Cfg().hotkeys[id];
+            Chip c{ T(kKeyLabels[id]), hk.Valid() ? Hotkey_ToString(hk) : std::wstring(T(S::KeyNone)), 0.0f };
+            c.w = gfx::TextWidth(g.fSmall.Get(), c.label) + gfx::TextWidth(g.fKey.Get(), c.key) + 52.0f;
+            chips.push_back(std::move(c));
+        }
+        int chipRows = chips.empty() ? 0 : 1;
+        {
+            float cx = textX;
+            for (const Chip& c : chips) {
+                if (cx > textX && cx + c.w > textR) { ++chipRows; cx = textX; }
+                cx += c.w + 10.0f;
+            }
+        }
+        const float h = 18.0f + 24.0f + 6.0f + bodyH + (chipRows ? 12.0f + 38.0f * static_cast<float>(chipRows) - 8.0f : 0.0f) + 18.0f;
+        const D2D1_RECT_F r = gfx::R(kX0, y, X1(), y + h);
+        gfx::FillRound(g.rt.Get(), r, 12.0f, B(theme::Surface));
+        gfx::StrokeRound(g.rt.Get(), gfx::Inflate(r, -0.5f), 11.5f, B(theme::Border));
+
+        const float dcx = kX0 + 40.0f, dcy = y + 38.0f;
+        g.rt->FillEllipse(D2D1::Ellipse(gfx::P(dcx, dcy), 22.0f, 22.0f), B(theme::Accent, 0.14f));
+        DrawIcon(g.rt.Get(), s.icon, gfx::R(dcx - 11.0f, dcy - 11.0f, dcx + 11.0f, dcy + 11.0f), B(theme::AccentHi), 1.7f);
+
+        gfx::Text(g.rt.Get(), g.fTitle.Get(), T(s.title), gfx::R(textX, y + 18.0f, textR, y + 42.0f), B(theme::Text));
+        const float by = y + 48.0f;
+        if (wrap) gfx::Text(g.rt.Get(), wrap.Get(), body, gfx::R(textX, by, textR, by + bodyH + 2.0f), B(theme::TextDim));
+
+        float cx = textX, cy = by + bodyH + 12.0f;
+        for (const Chip& c : chips) {
+            if (cx > textX && cx + c.w > textR) { cx = textX; cy += 38.0f; }
+            const D2D1_RECT_F cr = gfx::R(cx, cy, cx + c.w, cy + 30.0f);
+            gfx::FillRound(g.rt.Get(), cr, 8.0f, B(theme::Bg));
+            gfx::StrokeRound(g.rt.Get(), gfx::Inflate(cr, -0.5f), 7.5f, B(theme::Border));
+            const float lw = gfx::TextWidth(g.fSmall.Get(), c.label);
+            gfx::Text(g.rt.Get(), g.fSmall.Get(), c.label, gfx::R(cx + 12.0f, cy, cx + 12.0f + lw + 1.0f, cy + 30.0f), B(theme::TextDim));
+            const float kw = gfx::TextWidth(g.fKey.Get(), c.key) + 16.0f;
+            const D2D1_RECT_F k = gfx::R(cr.right - 4.0f - kw, cy + 4.0f, cr.right - 4.0f, cy + 26.0f);
+            gfx::FillRound(g.rt.Get(), k, 5.0f, B(theme::Keycap));
+            gfx::StrokeRound(g.rt.Get(), gfx::Inflate(k, -0.5f), 4.5f, B(theme::KeycapEdge));
+            gfx::Text(g.rt.Get(), g.fKey.Get(), c.key, k, B(theme::Text));
+            cx += c.w + 10.0f;
+        }
+        y += h + kGap;
+    }
+    return y - kGap;
 }
 
 const wchar_t* TipFor(int id) {
@@ -542,6 +619,7 @@ void Paint() {
     case Page::Shortcuts: bottom = PageShortcuts(); break;
     case Page::Video:     bottom = PageVideo(); break;
     case Page::Settings:  bottom = PageSettings(); break;
+    case Page::Guide:     bottom = PageGuide(); break;
     }
     g.inContent = false;
     g.yOff = 0.0f;
@@ -717,7 +795,7 @@ void Click(int id) {
     case HTrayInd:     HideToTray(); break;
     case HMin:         ShowWindow(g.hwnd, SW_MINIMIZE); return;
     case HMax:         ShowWindow(g.hwnd, IsZoomed(g.hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
-    case HNav0: case HNav1: case HNav2: case HNav3:
+    case HNav0: case HNav1: case HNav2: case HNav3: case HNav4:
         StopRecording(true);
         g.page = static_cast<Page>(id - HNav0);
         g.scroll = g.scrollTarget = 0.0f;
@@ -739,7 +817,6 @@ void Click(int id) {
         }
         break;
     case HFolder: PickFolder(); break;
-    case HGuide: App_Post(AppCmd::ShowGuide); break;
     case HLangEN: App_Post(AppCmd::LangEN); break;
     case HLangTR: App_Post(AppCmd::LangTR); break;
     case HReset:
@@ -1038,7 +1115,7 @@ bool EnsureWindow() {
 
 void MainWindow_Show(int page) {
     if (!EnsureWindow()) return;
-    if (page >= 0 && page <= static_cast<int>(Page::Settings)) g.page = static_cast<Page>(page);
+    if (page >= 0 && page <= static_cast<int>(Page::Guide)) g.page = static_cast<Page>(page);
     SetWindowTextW(g.hwnd, T(S::AppName));
     UpdateRam();
     if (!App_Headless()) ShowWindow(g.hwnd, IsIconic(g.hwnd) ? SW_RESTORE : SW_SHOW);
@@ -1093,7 +1170,7 @@ bool MainWindow_SelfTest(std::wstring& log) {
     const Lang savedLang = g_lang.load();
     struct Sz { float w, h; const wchar_t* name; };
     static constexpr Sz kSizes[] = { { kDefW, kDefH, L"default" }, { kMinW, kMinH, L"minimum" } };
-    static constexpr const wchar_t* kPages[] = { L"capture", L"shortcuts", L"video", L"settings" };
+    static constexpr const wchar_t* kPages[] = { L"capture", L"shortcuts", L"video", L"settings", L"guide" };
     int layouts = 0;
     for (const Sz& sz : kSizes) {
         SetWindowPos(g.hwnd, nullptr, 0, 0, Px(sz.w), Px(sz.h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1104,7 +1181,7 @@ bool MainWindow_SelfTest(std::wstring& log) {
         DiscardDevice();
         for (Lang lang : { Lang::EN, Lang::TR }) {
             g_lang.store(lang);
-            for (int p = 0; p < 4; ++p) {
+            for (int p = 0; p < 5; ++p) {
                 g.page = static_cast<Page>(p);
                 for (int pass = 0; pass < 2; ++pass) {  // top, then scrolled to the bottom
                     g.hover = HNone;
@@ -1153,7 +1230,7 @@ bool MainWindow_SelfTest(std::wstring& log) {
     gfx::SetTextAudit(nullptr, nullptr);
     g_lang.store(savedLang);
     wchar_t line[128];
-    swprintf_s(line, L"  %s main window: %d layouts (EN+TR, 4 pages, default+minimum size), 0 overlaps required\n",
+    swprintf_s(line, L"  %s main window: %d layouts (EN+TR, 5 pages, default+minimum size), 0 overlaps required\n",
                ok ? L"ok  " : L"FAIL", layouts);
     log += line;
     MainWindow_Destroy();

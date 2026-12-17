@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <string>
 
-enum class Page : int { Capture = 0, Shortcuts = 1, Video = 2, Settings = 3 };
+enum class Page : int { Capture = 0, Shortcuts = 1, Video = 2, Settings = 3, Guide = 4 };
 
 void MainWindow_Show(int page = -1);   // -1 keeps the current page
 void MainWindow_Hide(bool releaseResources);

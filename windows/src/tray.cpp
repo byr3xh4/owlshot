@@ -134,7 +134,7 @@ void Tray_ShowMenu(HWND owner, POINT pt) {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(lang), langLabel.c_str());
     AppendMenuW(menu, MF_STRING, IdSettings, T(S::TraySettings));
-    AppendMenuW(menu, MF_STRING, IdGuide, T(S::TrayGuide));
+    AppendMenuW(menu, MF_STRING, IdGuide, T(S::NavGuide));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, IdExit, T(S::TrayExit));
     SetMenuDefaultItem(menu, IdCapture, FALSE);

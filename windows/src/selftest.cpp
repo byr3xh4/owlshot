@@ -2,7 +2,6 @@
 #include "app.h"
 #include "config.h"
 #include "gfx.h"
-#include "guide_window.h"
 #include "hotkeys.h"
 #include "image_utils.h"
 #include "localization.h"
@@ -201,9 +200,7 @@ void TestUi() {
     const bool ok = MainWindow_SelfTest(log);
     g_log += log;
     if (!ok) g_ok = false;
-    log.clear();
-    if (!Guide_SelfTest(log)) g_ok = false;
-    g_log += log;
+
     wchar_t buf[64];
     swprintf_s(buf, L"layout pass took %llu ms", GetTickCount64() - t0);
     Check(true, buf);

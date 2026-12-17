@@ -2,7 +2,6 @@
 #include "config.h"
 #include "gdiplus_inc.h"
 #include "gfx.h"
-#include "guide_window.h"
 #include "hotkeys.h"
 #include "localization.h"
 #include "logo.h"
@@ -74,7 +73,6 @@ void SetLanguage(Lang lang) {
     RecBar_Refresh();
     Preview_Refresh();
     OcrEditor_Refresh();
-    Guide_Refresh();
 }
 
 void HandleOcr(std::unique_ptr<OcrResult> r) {
@@ -114,7 +112,6 @@ void Shutdown() {
     RecFrame_Hide();
     Preview_Close();
     OcrEditor_Close();
-    Guide_Close();
     Ocr_Join();
     if (Recorder_IsActive()) Recorder_Join();  // finalizes the .mp4 before exiting
     Pin_CloseAll();
@@ -136,7 +133,7 @@ void Execute(AppCmd cmd) {
     case AppCmd::OcrEditor:   BeginOverlay(OverlayMode::OcrEditor); break;
     case AppCmd::ShowMain:    MainWindow_Show(); break;
     case AppCmd::ShowSettings: MainWindow_Show(static_cast<int>(Page::Settings)); break;
-    case AppCmd::ShowGuide:   Guide_Show(); break;
+    case AppCmd::ShowGuide:   MainWindow_Show(static_cast<int>(Page::Guide)); break;
     case AppCmd::Exit:        Shutdown(); break;
     case AppCmd::LangEN:      SetLanguage(Lang::EN); break;
     case AppCmd::LangTR:      SetLanguage(Lang::TR); break;
@@ -145,7 +142,6 @@ void Execute(AppCmd cmd) {
         ReportHotkeyFailures(Hotkeys_Install(g_host));
         Tray_UpdateTip();
         MainWindow_Refresh();
-        Guide_Refresh();
         break;
     }
 }
@@ -285,7 +281,7 @@ void App_Toast(const wchar_t* title, const std::wstring& text) { Tray_Balloon(ti
 void App_ReleaseGraphicsIfIdle() {
     // With no Direct2D window alive, drop the shared D2D/DWrite factories too (font + rasterizer caches).
     if (!Overlay_IsOpen() && !MainWindow_HasDevice() && !Toast_IsOpen() && !RecBar_IsOpen() && !Preview_IsOpen() &&
-        !OcrEditor_IsOpen() && !Guide_IsOpen()) {
+        !OcrEditor_IsOpen()) {
         gfx::Shutdown();
         HeapCompact(GetProcessHeap(), 0);
     }
@@ -404,12 +400,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         Tray_Create(g_host);
         ReportHotkeyFailures(Hotkeys_Install(g_host));
 
-        if (HasArg(L"--tray")) App_TrimMemory();
-        else MainWindow_Show(static_cast<int>(Page::Capture));
-        if (!Cfg().guideShown) {  // first launch: friendly tour, once
+        if (!Cfg().guideShown) {  // first launch: open on the friendly Guide page, once
             Cfg().guideShown = true;
             Config_Save();
-            Guide_Show();
+            MainWindow_Show(static_cast<int>(Page::Guide));
+        } else if (HasArg(L"--tray")) {
+            App_TrimMemory();
+        } else {
+            MainWindow_Show(static_cast<int>(Page::Capture));
         }
 
         MSG msg;

@@ -152,7 +152,6 @@ enum SelfTest {
             r.check("ui", "main window \(lang.rawValue) compact", size.width <= 1000 && size.height <= 860,
                     "\(Int(size.width)) × \(Int(size.height)) pt")
             r.check("ui", "main window \(lang.rawValue) offscreen", !normal.window.isVisible)
-            normal.window.close()
 
             var long = AppConfig.defaults
             long.saveFolder = "/Volumes/Archive/Very Long Folder Name/Screenshots and Recordings/Owlshot Captures 2026"
@@ -163,23 +162,15 @@ enum SelfTest {
             r.audit("ui", "main window \(lang.rawValue) long values + failed shortcuts", stressed.root)
             stressed.window.close()
 
-            let guide = GuideWindow(config: { AppConfig.defaults })
-            var badBodies: [Int] = []
-            for card in GuideWindow.cards.indices {
-                guide.go(card)
-                r.audit("ui", "guide card \(card + 1) \(lang.rawValue)", guide.root)
-                if !guide.bodyFits { badBodies.append(card + 1) }
+            for page in MainWindowController.Page.allCases {
+                normal.select(page)
+                r.audit("ui", "main window \(lang.rawValue) page \(page)", normal.root)
+                r.audit("ui", "main window \(lang.rawValue) page \(page) content", normal.pageView)
             }
-            r.check("ui", "guide body text fits \(lang.rawValue)", badBodies.isEmpty,
-                    badBodies.isEmpty ? "\(GuideWindow.cards.count) cards" : "overflow on card " + badBodies.map(String.init).joined(separator: ", "))
-            guide.go(0)
-            guide.previousCard()
-            let clamped = guide.index == 0
-            for _ in 1..<GuideWindow.cards.count { guide.nextCard() }
-            let atLast = guide.index == GuideWindow.cards.count - 1 && !guide.finished
-            guide.nextCard()
-            r.check("ui", "guide Back/Next/Done \(lang.rawValue)", clamped && atLast && guide.finished && !guide.window.isVisible)
-            guide.close()
+            r.check("ui", "guide page \(lang.rawValue)", normal.page == .guide
+                        && normal.pageView.subviews.count == MainWindowController.guideSections.count + 1,
+                    "\(MainWindowController.guideSections.count) sections")
+            normal.window.close()
         }
     }
 
