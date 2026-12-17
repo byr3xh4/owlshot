@@ -20,7 +20,7 @@ jobs:
       run:
         working-directory: windows
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Tag builds: version.h (exe version, title, updater comparison) follows the tag, e.g. v1.2.3 -> 1.2.3.
       - name: Version from tag
@@ -44,7 +44,7 @@ jobs:
           Get-Content src\version.h
 
       - name: Set up MSVC (x64)
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
@@ -74,7 +74,7 @@ jobs:
           Copy-Item build\Owlshot.exe dist\Owlshot.exe
           Compress-Archive -Path dist\Owlshot.exe -DestinationPath "dist\Owlshot-$v-win-x64.zip" -Force
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: owlshot-windows
           path: windows/dist/*
@@ -86,7 +86,7 @@ jobs:
       run:
         working-directory: macos
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Toolchain
         run: |
@@ -98,7 +98,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export OWLSHOT_VERSION="${GITHUB_REF_NAME#v}"; fi
           bash scripts/build_app.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: owlshot-macos
           path: |
@@ -113,7 +113,7 @@ jobs:
     needs: [windows, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -121,7 +121,7 @@ jobs:
       - run: ls -la dist
 
       - name: Publish GitHub Release ${{ github.ref_name }} (latest)
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ github.ref_name }}
           name: Owlshot ${{ github.ref_name }}
