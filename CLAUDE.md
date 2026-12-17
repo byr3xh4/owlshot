@@ -17,6 +17,14 @@
 - **`Fn` / Globe shortcuts are macOS-only.** macOS sees Fn as `NSEvent.ModifierFlags.function` (Carbon bit 17): `Hotkey.function`, standalone `Hotkey.fnAlone` (fires on release if no other key was pressed) and combos such as `🌐⇧A`. Carbon `RegisterEventHotKey` ignores Fn, so these go through `NSEvent` global/local monitors (global needs Accessibility). Arrows, F-keys, Home/End/PgUp/PgDn always carry `.function`, so Fn cannot be combined with them. On Windows the keyboard firmware/BIOS consumes Fn before the OS sees it: no Windows counterpart is possible.
 - Annotation palette (`kPalette` / `Theme.annotationColors`, 12 colours) and the dock tool order (`Select, Arrow, Rect, Pen, Highlighter, Pixelate, Text, Emoji, Step, Spotlight, Magnifier`: Windows `Tool` / `DArrow…`, macOS `AnnotationTool.dockTools`) must stay identical and in the same order on both platforms. Emoji stamps come only from `shared/emoji_catalog.json`. Custom colour uses the native dialog (Windows `ChooseColorW`, macOS `NSColorPanel` incl. its HEX field); "More emoji" opens the native picker (Windows Win+. panel, macOS Character Viewer).
 
+## Privacy & Public Repo Hygiene (mandatory)
+
+This repository is public. In every change, commit, doc, test and release:
+- Never include real names, personal emails, local user paths (`C:\Users\...`, `/Users/...`, `/home/...`), machine/host names, tokens, passwords or API keys.
+- Attribution and copyright (`LICENSE`, `README.md`, docs) always use `byr3xh4`. Commits use `byr3xh4 <byr3xh4@users.noreply.github.com>`.
+- Paths in docs, comments and tests use generic placeholders (`<repo-root>`, `%TEMP%`, `$TMPDIR`) or repo-relative paths, never an absolute path from this machine.
+- Before every commit/push, check `git status` and the staged diff (`git diff --cached`) for personal info, secrets and build/temp artifacts. If anything is found, stop and ask.
+
 ## CI
 
 `.github/workflows/build-all.yml` builds and tests both platforms in parallel on every push to `main` (artifacts only). Pushing a `v*` tag also stamps the version from the tag (Windows `version.h`, macOS `CFBundleShortVersionString`) and publishes a GitHub Release (marked latest) with `Owlshot.exe`, `Owlshot-<tag>-win-x64.zip`, `Owlshot-macOS.zip` and `Owlshot-macOS.dmg`.
