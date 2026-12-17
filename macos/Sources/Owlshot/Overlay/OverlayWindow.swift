@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import UniformTypeIdentifiers
 
 enum OverlayMode {
     case capture   // select, annotate, copy / save / pin
@@ -150,10 +151,15 @@ final class OverlayView: NSView, AnnotationDockDelegate {
 
     private(set) var selection: CGRect?
     private(set) var annotations: [Annotation] = []
+    /// History (Windows `g.undo` / `g.redo`): whole-list snapshots before each change (add, move, delete), newest last.
+    private(set) var undoStack: [[Annotation]] = []
+    private(set) var redoStack: [[Annotation]] = []
+    /// Select tool: the picked layer (index into `annotations`).
+    private(set) var selectedIndex: Int?
     private(set) var tool: AnnotationTool = .select
     private(set) var dock: AnnotationDock?
     private(set) var colorPopover: ColorPickerPopover?
-    private(set) var emojiPopover: EmojiPopover?
+    private(set) var emojiPicker: EmojiPicker?
     private(set) var hint: RoundedBox?
     private var draft: Annotation?
     private var editingText: Int?
@@ -161,7 +167,11 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     private var currentColor = Theme.annotationColors[0]
     private var widthIndex = 1
     /// Emoji placed by the stamp tool.
-    private(set) var stamp = Theme.stampEmojis[0]
+    private(set) var stamp = "🔥"
+    /// GIF frame placed by the sticker tool, and its library index.
+    private var sticker: CGImage?
+    /// New text layers get a filled background (pill).
+    private var textPill = false
     /// The system colour panel is open for this view (custom colour).
     private var colorPanelOpen = false
 
@@ -169,7 +179,8 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         case none
         case selecting(anchor: CGPoint)
         case movingSelection(start: CGPoint, original: CGRect, originalAnnotations: [Annotation])
-        case movingAnnotation(index: Int, last: CGPoint)
+        case movingAnnotation(index: Int, last: CGPoint, before: [Annotation], moved: Bool)
+        case resizingAnnotation(index: Int, handle: Int, start: CGPoint, before: [Annotation], resized: Bool)
         case drawing
     }
     private var drag = Drag.none
@@ -187,6 +198,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         self.scale = frame.width > 0 ? CGFloat(image.width) / frame.width : 1
         backdrop = NSImage(cgImage: image, size: frame.size)
         super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
         refreshLanguage()
     }
 
@@ -197,13 +209,16 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     var annotates: Bool { mode == .capture || mode == .pin }
 
     private var currentWidth: CGFloat { Theme.strokeWidths[widthIndex] }
+    /// The dock button that shows `tool` (stickers come from the emoji button).
+    private var dockTool: AnnotationTool { tool == .sticker ? .stamp : tool }
+    private var captureSource: CaptureSource { CaptureSource(image: image, scale: scale) }
 
     // MARK: Layout
 
     func refreshLanguage() {
-        dock?.rebuild(activeTool: tool, color: currentColor)
-        colorPopover?.rebuild(color: currentColor, widthIndex: widthIndex)
-        emojiPopover?.rebuild(selected: stamp)
+        dock?.rebuild(activeTool: dockTool, color: currentColor)
+        colorPopover?.rebuild(color: currentColor, widthIndex: widthIndex, pill: textPill)
+        emojiPicker?.rebuild()
         rebuildHint()
         layoutChrome()
     }
@@ -241,7 +256,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             if y < 8 { y = max(8, sel.maxY - size.height - 10) }
         }
         dock.setFrameOrigin(NSPoint(x: x, y: y))
-        let anchors: [(NSView?, NSView?)] = [(colorPopover, dock.colorButton), (emojiPopover, dock.toolButtons[.stamp])]
+        let anchors: [(NSView?, NSView?)] = [(colorPopover, dock.colorButton), (emojiPicker, dock.toolButtons[.stamp])]
         for case let (popover?, button) in anchors {
             let anchor = button.map { dock.convert($0.frame, to: self) } ?? dock.frame
             var px = min(max(8, anchor.midX - popover.frame.width / 2), bounds.width - popover.frame.width - 8)
@@ -256,7 +271,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         guard mode != .ocr, mode != .colorPicker else { return }
         if dock == nil {
             let newDock = AnnotationDock(kind: mode == .video ? .record : .annotate, delegate: self)
-            newDock.rebuild(activeTool: tool, color: currentColor)
+            newDock.rebuild(activeTool: dockTool, color: currentColor)
             addSubview(newDock)
             dock = newDock
         }
@@ -273,6 +288,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         commitText()
         selection = nil
         annotations.removeAll()
+        undoStack.removeAll()
+        redoStack.removeAll()
+        selectedIndex = nil
         draft = nil
         drag = .none
         hideDock()
@@ -290,6 +308,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             NSColorPanel.shared.orderOut(nil)
         }
         restoreLevel()
+        EmojiCatalog.unload()
+        GifLibrary.releaseFrames()
+        sticker = nil
         hint?.removeFromSuperview()
         hint = nil
     }
@@ -318,8 +339,14 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let p = clampToBounds(convert(event.locationInWindow, from: nil))
+        press(clampToBounds(convert(event.locationInWindow, from: nil)), clickCount: event.clickCount,
+              shift: event.modifierFlags.contains(.shift))
+    }
+
+    private func press(_ p: CGPoint, clickCount: Int, shift: Bool) {
         mouse = p
+        // Gaps and padding inside an open popover / picker are part of it.
+        if [colorPopover as NSView?, emojiPicker].contains(where: { $0?.frame.contains(p) ?? false }) { return }
         commitText()
         closePopovers()
         restoreLevel()
@@ -331,7 +358,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             beginSelecting(at: p)
             return
         }
-        if annotates, event.clickCount == 2, sel.contains(p) {
+        if annotates, clickCount == 2, sel.contains(p) {
             primaryAction()
             return
         }
@@ -345,8 +372,14 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         }
         switch tool {
         case .select:
-            if let index = annotations.lastIndex(where: { $0.hitTest(p) }) {
-                drag = .movingAnnotation(index: index, last: p)
+            if let index = selectedIndex, let handle = handleAt(p) {   // resize the picked layer, one undo step
+                drag = .resizingAnnotation(index: index, handle: handle, start: p, before: annotations, resized: false)
+                return
+            }
+            selectedIndex = nil
+            if sel.contains(p), let index = annotations.lastIndex(where: { $0.hitTest(p) }) {
+                selectedIndex = index
+                drag = .movingAnnotation(index: index, last: p, before: annotations, moved: false)
             } else if sel.contains(p) {
                 drag = .movingSelection(start: p, original: sel, originalAnnotations: annotations)
             } else {
@@ -354,22 +387,33 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             }
         case .text:
             guard sel.contains(p) else { return }
-            annotations.append(Annotation(tool: .text, color: currentColor, width: currentWidth, points: [p]))
+            addAnnotation(Annotation(tool: .text, color: currentColor, width: currentWidth, points: [p], pill: textPill))
             editingText = annotations.count - 1
         case .stamp:
             guard sel.contains(p) else { return }
-            annotations.append(Annotation(tool: .stamp, color: currentColor, width: currentWidth, points: [p], text: stamp))
-        case .arrow, .rect, .pen, .highlighter:
+            addAnnotation(Annotation(tool: .stamp, color: currentColor, width: currentWidth, points: [p], text: stamp))
+            EmojiCatalog.pushRecent(stamp)
+        case .step:
             guard sel.contains(p) else { return }
-            let points = (tool == .arrow || tool == .rect) ? [p, p] : [p]
-            draft = Annotation(tool: tool, color: currentColor, width: currentWidth, points: points)
+            addAnnotation(Annotation(tool: .step, color: currentColor, width: currentWidth, points: [p], text: "\(nextStep)"))
+        case .sticker:
+            guard sel.contains(p), let sticker else { return }
+            addAnnotation(Annotation(tool: .sticker, color: currentColor, width: currentWidth, points: [p], image: sticker))
+        case .arrow, .rect, .pen, .highlighter, .pixelate, .spotlight, .magnifier:
+            guard sel.contains(p) else { return }
+            let twoPoints: Set<AnnotationTool> = [.arrow, .rect, .pixelate, .spotlight, .magnifier]
+            draft = Annotation(tool: tool, color: currentColor, width: currentWidth, points: twoPoints.contains(tool) ? [p, p] : [p],
+                               zoom: shift ? 3 : 2)
             drag = .drawing
         }
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        let p = clampToBounds(convert(event.locationInWindow, from: nil))
+        dragTo(clampToBounds(convert(event.locationInWindow, from: nil)))
+    }
+
+    private func dragTo(_ p: CGPoint) {
         mouse = p
         switch drag {
         case .none:
@@ -387,14 +431,22 @@ final class OverlayView: NSView, AnnotationDockDelegate {
                 return moved
             }
             layoutChrome()
-        case .movingAnnotation(let index, let last):
-            guard annotations.indices.contains(index) else { break }
-            annotations[index].offset(by: p.x - last.x, p.y - last.y)
-            drag = .movingAnnotation(index: index, last: p)
+        case .movingAnnotation(let index, let last, let before, _):
+            guard annotations.indices.contains(index), let sel = selection else { break }
+            // Keep the grab point inside the selection so a layer can never be dragged out of reach.
+            let q = CGPoint(x: min(max(p.x, sel.minX), sel.maxX - 1), y: min(max(p.y, sel.minY), sel.maxY - 1))
+            guard q != last else { break }
+            annotations[index].offset(by: q.x - last.x, q.y - last.y)
+            drag = .movingAnnotation(index: index, last: q, before: before, moved: true)
+        case .resizingAnnotation(let index, let handle, let start, let before, let resized):
+            // Handles may sit just outside the selection, so follow the raw point.
+            guard before.indices.contains(index), annotations.indices.contains(index), resized || p != start else { break }
+            annotations[index] = Annotation.resized(before[index], handle: handle, to: p, pad: OverlayView.handlePad)
+            drag = .resizingAnnotation(index: index, handle: handle, start: start, before: before, resized: true)
         case .drawing:
             guard var current = draft, let sel = selection else { break }
             let q = CGPoint(x: min(max(p.x, sel.minX), sel.maxX), y: min(max(p.y, sel.minY), sel.maxY))
-            if current.tool == .arrow || current.tool == .rect {
+            if current.points.count == 2 && current.tool != .pen && current.tool != .highlighter {
                 current.points[1] = q
             } else if let last = current.points.last, hypot(q.x - last.x, q.y - last.y) >= 1 {
                 current.points.append(q)
@@ -405,6 +457,10 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        endDrag()
+    }
+
+    private func endDrag() {
         switch drag {
         case .selecting:
             if let sel = selection, sel.width >= 4, sel.height >= 4 {
@@ -419,8 +475,29 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             }
             showDock()
         case .drawing:
-            if let finished = draft, finished.isMeaningful { annotations.append(finished) }
+            if let finished = draft, finished.isMeaningful { addAnnotation(finished) }
             draft = nil
+            drag = .none
+        case .movingAnnotation(_, _, let before, let moved):
+            if moved { pushHistory(before) }   // one undo step per drag
+            drag = .none
+        case .resizingAnnotation(_, _, _, let before, let resized):
+            if resized { pushHistory(before) }   // one undo step per resize
+            drag = .none
+        case .movingSelection(_, let original, _):
+            // Layers moved with the selection: keep the history in the same place.
+            if let sel = selection, sel.origin != original.origin {
+                let dx = sel.minX - original.minX, dy = sel.minY - original.minY
+                func shifted(_ list: [Annotation]) -> [Annotation] {
+                    list.map { annotation in
+                        var moved = annotation
+                        moved.offset(by: dx, dy)
+                        return moved
+                    }
+                }
+                undoStack = undoStack.map(shifted)
+                redoStack = redoStack.map(shifted)
+            }
             drag = .none
         default:
             drag = .none
@@ -441,6 +518,16 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         layoutChrome()
     }
 
+    /// Select tool: gap between a picked layer's bounds and its selection box / resize handles (Windows: 5 px).
+    static let handlePad: CGFloat = 5
+
+    /// Select tool: resize handle of the picked layer under `p` (Windows `PickedHandleAt`).
+    private func handleAt(_ p: CGPoint) -> Int? {
+        guard tool == .select, let index = selectedIndex, annotations.indices.contains(index) else { return nil }
+        let reach: CGFloat = 7
+        return annotations[index].handles(pad: OverlayView.handlePad).firstIndex { abs($0.x - p.x) <= reach && abs($0.y - p.y) <= reach }
+    }
+
     private func clampToBounds(_ p: CGPoint) -> CGPoint {
         CGPoint(x: min(max(p.x, 0), bounds.width), y: min(max(p.y, 0), bounds.height))
     }
@@ -456,17 +543,43 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         switch Int(event.keyCode) {
         case kVK_Escape:
-            if colorPopover != nil || emojiPopover != nil { closePopovers() } else { controller?.finish(.cancelled) }
+            escape()
         case kVK_Return, kVK_ANSI_KeypadEnter:
             primaryAction()
+        case kVK_Delete, kVK_ForwardDelete:
+            deleteSelected()
         default:
             if command && key == "c" { copyAndClose() }
             else if command && key == "s" { saveAndClose() }
+            else if command && key == "z" && event.modifierFlags.contains(.shift) { redo() }
             else if command && key == "z" { undo() }
+            else if command && key == "y" { redo() }
+            else if command && key == "v" && annotates { pasteGif() }
             else if !command && tool == .stamp, takeStamp(event.characters ?? "") { return }
             else if !command && key == "c" { copyColorUnderMouse() }
             else { super.keyDown(with: event) }
         }
+    }
+
+    /// Esc: closes a popover, else drops the picked layer, else cancels the overlay.
+    private func escape() {
+        if colorPopover != nil || emojiPicker != nil {
+            closePopovers()
+        } else if selectedIndex != nil {
+            selectedIndex = nil
+            needsDisplay = true
+        } else {
+            controller?.finish(.cancelled)
+        }
+    }
+
+    /// Delete / Backspace (Select tool): removes the picked layer as one undo step.
+    private func deleteSelected() {
+        guard case .none = drag, let index = selectedIndex, annotations.indices.contains(index) else { return }
+        pushHistory(annotations)
+        annotations.remove(at: index)
+        selectedIndex = nil
+        needsDisplay = true
     }
 
     /// A typed non-ASCII character (emoji) becomes the stamp; ASCII keys stay shortcuts.
@@ -475,11 +588,14 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
         }) else { return false }
         stamp = String(last)
-        emojiPopover?.rebuild(selected: stamp)
+        tool = .stamp
+        dock?.setActive(.stamp)
         closePopovers()
         restoreLevel()
         return true
     }
+
+    private var nextStep: Int { annotations.filter { $0.tool == .step }.count + 1 }
 
     private func editText(_ index: Int, with event: NSEvent) {
         guard annotations.indices.contains(index) else {
@@ -516,7 +632,11 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     private func commitText() {
         guard let index = editingText else { return }
         editingText = nil
-        if annotations.indices.contains(index), annotations[index].text.isEmpty { annotations.remove(at: index) }
+        if annotations.indices.contains(index), annotations[index].text.isEmpty {
+            annotations.remove(at: index)
+            // The empty text never became a layer: drop the step its click recorded.
+            if let last = undoStack.last, last.count == annotations.count { undoStack.removeLast() }
+        }
         needsDisplay = true
     }
 
@@ -596,9 +716,38 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         PixelSampler.color(in: image, x: Int(point.x * scale), y: Int(point.y * scale))
     }
 
+    /// Records `before` as one undo step; any new change ends the redo history (Windows `PushHistory`).
+    private func pushHistory(_ before: [Annotation]) {
+        undoStack.append(before)
+        if !redoStack.isEmpty {
+            redoStack.removeAll()
+            dock?.setCanRedo(false)
+        }
+    }
+
+    /// Every user-made layer goes through here (Windows `AddAnnot`).
+    private func addAnnotation(_ annotation: Annotation) {
+        pushHistory(annotations)
+        annotations.append(annotation)
+    }
+
     private func undo() {
         commitText()
-        if !annotations.isEmpty { annotations.removeLast() }
+        guard let previous = undoStack.popLast() else { return }
+        selectedIndex = nil
+        redoStack.append(annotations)
+        annotations = previous
+        dock?.setCanRedo(!redoStack.isEmpty)
+        needsDisplay = true
+    }
+
+    private func redo() {
+        commitText()
+        guard let next = redoStack.popLast() else { return }
+        selectedIndex = nil
+        undoStack.append(annotations)
+        annotations = next
+        dock?.setCanRedo(!redoStack.isEmpty)
         needsDisplay = true
     }
 
@@ -613,7 +762,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             return
         }
         closePopovers()
-        let popover = ColorPickerPopover(color: currentColor, widthIndex: widthIndex)
+        let popover = ColorPickerPopover(color: currentColor, widthIndex: widthIndex, pill: textPill)
         popover.onColor = { [weak self] color in
             self?.setColor(color)
         }
@@ -623,36 +772,113 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         popover.onWidth = { [weak self] index in
             self?.widthIndex = index
         }
+        popover.onPill = { [weak self] on in
+            guard let self else { return }
+            self.textPill = on
+            if let index = self.editingText, self.annotations.indices.contains(index) {
+                self.annotations[index].pill = on
+                self.needsDisplay = true
+            }
+        }
         addSubview(popover)
         colorPopover = popover
         layoutChrome()
     }
 
-    private func toggleEmojiPopover() {
-        if emojiPopover != nil {
+    private func toggleEmojiPicker() {
+        if emojiPicker != nil {
             closePopovers()
             return
         }
         closePopovers()
-        let popover = EmojiPopover(selected: stamp)
-        popover.onEmoji = { [weak self] emoji in
+        EmojiCatalog.load()
+        let picker = EmojiPicker(selectedEmoji: stamp)
+        picker.onEmoji = { [weak self] emoji in
             guard let self else { return }
             self.stamp = emoji
+            self.tool = .stamp
+            self.dock?.setActive(.stamp)
             self.closePopovers()
         }
-        popover.onMore = { [weak self] in
+        picker.onImport = { [weak self] in
+            self?.importGif()
+        }
+        picker.onMore = { [weak self] in
             self?.openCharacterViewer()
         }
-        addSubview(popover)
-        emojiPopover = popover
+        picker.onClose = { [weak self] in
+            guard let self else { return }
+            self.closePopovers()
+            self.window?.makeFirstResponder(self)
+        }
+        addSubview(picker)
+        emojiPicker = picker
         layoutChrome()
+        if let field = picker.searchField { window?.makeFirstResponder(field) }
+    }
+
+    private func selectGif(_ index: Int) {
+        guard let frame = GifLibrary.frame(at: index) else { return }
+        sticker = frame
+        tool = .sticker
+        dock?.setActive(.stamp)
+        closePopovers()
+        window?.makeFirstResponder(self)
+    }
+
+    /// NSOpenPanel for .gif files, above the screen-saver-level overlay.
+    private func importGif() {
+        guard !AppEnv.headless else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.gif]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if GifLibrary.add(urls) > 0 {
+                    self.selectGif(0)
+                } else {
+                    Toast.shared.show(L(.gifImportFailed), accent: Theme.stop)
+                }
+            }
+        }
+    }
+
+    private func pasteGif() {
+        if GifLibrary.addFromPasteboard() > 0 { selectGif(0) }
+    }
+
+    // MARK: Drag & drop (.gif files become stickers, placed at the drop point)
+
+    private func gifURLs(_ info: NSDraggingInfo) -> [URL] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return (urls ?? []).filter { $0.pathExtension.lowercased() == "gif" }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        annotates && selection != nil && !gifURLs(sender).isEmpty ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard annotates, GifLibrary.add(gifURLs(sender)) > 0 else { return false }
+        selectGif(0)
+        let p = convert(sender.draggingLocation, from: nil)
+        if let sel = selection, sel.contains(p), let sticker {
+            addAnnotation(Annotation(tool: .sticker, color: currentColor, width: currentWidth, points: [p], image: sticker))
+            needsDisplay = true
+        }
+        return true
     }
 
     private func closePopovers() {
         colorPopover?.removeFromSuperview()
         colorPopover = nil
-        emojiPopover?.removeFromSuperview()
-        emojiPopover = nil
+        emojiPicker?.removeFromSuperview()
+        emojiPicker = nil
     }
 
     private func setColor(_ color: NSColor) {
@@ -710,14 +936,21 @@ final class OverlayView: NSView, AnnotationDockDelegate {
 
     func dock(_ dock: AnnotationDock, selected tool: AnnotationTool) {
         commitText()
-        self.tool = tool
-        if tool == .stamp { toggleEmojiPopover() } else { closePopovers() }
+        if tool != .select { selectedIndex = nil }
+        if tool != .stamp { self.tool = tool }
+        if tool == .stamp {
+            if self.tool != .sticker || emojiPicker != nil { self.tool = .stamp }
+            toggleEmojiPicker()
+        } else {
+            closePopovers()
+        }
     }
 
     func dock(_ dock: AnnotationDock, command: AnnotationDock.Command, sender: NSView) {
         switch command {
         case .colors: toggleColorPopover()
         case .undo: undo()
+        case .redo: redo()
         case .pin: pinAndClose()
         case .save: saveAndClose()
         case .cancel: controller?.finish(.cancelled)
@@ -739,9 +972,34 @@ final class OverlayView: NSView, AnnotationDockDelegate {
 
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: sel).setClip()
-            for (index, annotation) in annotations.enumerated() { annotation.draw(caret: index == editingText) }
-            draft?.draw(caret: false)
+            Annotation.drawSpotlights(area: sel, annotations: annotations + (draft.map { [$0] } ?? []))
+            for (index, annotation) in annotations.enumerated() { annotation.draw(caret: index == editingText, source: captureSource) }
+            draft?.draw(caret: false, source: captureSource)
             NSGraphicsContext.restoreGraphicsState()
+            if tool == .select, let index = selectedIndex, annotations.indices.contains(index) {
+                // Subtle selection box around the picked layer: dark halo + coral outline + faint fill (Windows: same).
+                let box = annotations[index].bounds.insetBy(dx: -OverlayView.handlePad, dy: -OverlayView.handlePad)
+                Theme.coral.withAlphaComponent(0.08).setFill()
+                NSBezierPath(rect: box).fill()
+                let outline = NSBezierPath(rect: box)
+                outline.lineWidth = 3
+                NSColor.black.withAlphaComponent(0.45).setStroke()
+                outline.stroke()
+                outline.lineWidth = 1.5
+                Theme.coral.setStroke()
+                outline.stroke()
+                // Resize handles: white squares on the box corners (round dots on arrow endpoints).
+                let r: CGFloat = 4.5
+                for q in annotations[index].handles(pad: OverlayView.handlePad) {
+                    let rect = CGRect(x: q.x - r, y: q.y - r, width: 2 * r, height: 2 * r)
+                    let knob = annotations[index].tool == .arrow ? NSBezierPath(ovalIn: rect) : NSBezierPath(rect: rect)
+                    NSColor.white.setFill()
+                    knob.fill()
+                    knob.lineWidth = 1.5
+                    Theme.coral.setStroke()
+                    knob.stroke()
+                }
+            }
 
             let border = NSBezierPath(rect: sel.insetBy(dx: -0.5, dy: -0.5))
             border.lineWidth = 1
@@ -857,15 +1115,56 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     func testAdd(_ annotation: Annotation) {
-        annotations.append(annotation)
+        addAnnotation(annotation)
     }
+
+    func testTool(_ newTool: AnnotationTool) {
+        if newTool != .select { selectedIndex = nil }
+        tool = newTool
+        dock?.setActive(newTool)
+    }
+
+    func testPress(_ p: CGPoint) {
+        press(p, clickCount: 1, shift: false)
+    }
+
+    func testDrag(_ p: CGPoint) {
+        dragTo(p)
+    }
+
+    func testRelease() {
+        endDrag()
+    }
+
+    func testEscape() {
+        escape()
+    }
+
+    func testDelete() {
+        deleteSelected()
+    }
+
+    /// The overlay is still up (Esc with a picked layer must not close it).
+    var isOverlayOpen: Bool { !(controller?.panels.isEmpty ?? true) }
 
     func testOpenColors() {
         if colorPopover == nil { toggleColorPopover() }
     }
 
     func testOpenEmoji() {
-        if emojiPopover == nil { toggleEmojiPopover() }
+        if emojiPicker == nil { toggleEmojiPicker() }
+    }
+
+    func testUndo() {
+        undo()
+    }
+
+    func testRedo() {
+        redo()
+    }
+
+    func testClosePicker() {
+        if emojiPicker != nil { closePopovers() }
     }
 
     func testSetMouse(_ point: CGPoint?) {

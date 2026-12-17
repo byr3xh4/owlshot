@@ -2,6 +2,7 @@
 #include "annotations.h"
 #include "app.h"
 #include "config.h"
+#include "emoji_catalog.h"
 #include "gfx.h"
 #include "icons.h"
 #include "image_utils.h"
@@ -12,8 +13,10 @@
 #include "toast_window.h"
 
 #include <windowsx.h>
+#include <shellapi.h>
 #include <commdlg.h>
 #include <shellscalingapi.h>
+#include <psapi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -35,24 +38,29 @@ constexpr int kWidths[4] = { 2, 4, 8, 14 };
 constexpr int kMinLevel = 1, kMaxLevel = 24;
 
 enum HandleBits : int { HL = 1, HT = 2, HR = 4, HB = 8 };
-enum class Drag { None, Create, Move, Resize, Draw };
+enum class Drag { None, Create, Move, Resize, Draw, Shift };  // Shift: Select tool moving a layer
 enum class Pop { None, Color, Emoji };
 enum DockBtn : int {
     DNone = 0,
-    DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp,  // == Tool values
-    DColor, DUndo, DOcr, DPin, DSave, DCopy,
+    DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp, DStep, DSpotlight, DMagnifier,  // == Tool values
+    DColor, DUndo, DRedo, DOcr, DPin, DSave, DCopy,
     DCancel, DRecord,  // Video mode dock
+    DSelect,           // Select / Move tool (first dock button)
     DSwatch0 = 100,    // + palette index
     DCustomColor = 150,
+    DPillToggle = 160,
     DWidth0 = 200,
-    DEmoji0 = 300,     // + kStamps index
-    DEmojiMore = 350,
+    DEmojiMore = 350,  // system emoji panel (Win + .)
+    DGifImport = 360,  // small "GIF" import button in the picker's category row
+    DPickSearch = 405,
+    DPickCat0 = 410,   // + 0 Recent, 1.. catalog categories
+    DPickItem0 = 1000, // + index in g.pickItems (open-ended: the whole catalog is one scrolling list)
 };
 constexpr int kPaletteCount = static_cast<int>(std::size(kPalette));
-constexpr int kStampCount = static_cast<int>(std::size(kStamps));
-constexpr int kToolCount = DStamp - DArrow + 1;
-static_assert(DArrow == static_cast<int>(Tool::Arrow) && DStamp == static_cast<int>(Tool::Stamp));
-static_assert(DSwatch0 + kPaletteCount <= DCustomColor && DEmoji0 + kStampCount <= DEmojiMore);
+constexpr int kToolCount = DMagnifier - DArrow + 1;
+static_assert(DArrow == static_cast<int>(Tool::Arrow) && DMagnifier == static_cast<int>(Tool::Magnifier));
+static_assert(DSwatch0 + kPaletteCount <= DCustomColor);
+constexpr int kPickCols = 10, kPickRows = 8;
 
 struct State {
     HWND hwnd = nullptr;
@@ -65,7 +73,7 @@ struct State {
     ComPtr<ID2D1HwndRenderTarget> rt;
     ComPtr<ID2D1Bitmap> shot;
     ComPtr<ID2D1SolidColorBrush> brush;
-    ComPtr<IDWriteTextFormat> fPill, fHex, fDock, fHint, fEmoji;
+    ComPtr<IDWriteTextFormat> fPill, fHex, fDock, fHint, fEmoji, fField, fSection;
     float fontScale = 0.0f;
 
     bool hasSel = false;
@@ -87,10 +95,28 @@ struct State {
     int level = 4;
     int wheelAcc = 0;
     Pop popover = Pop::None;
-    std::wstring stamp = kStamps[0];  // emoji placed by the Stamp tool
+    std::wstring stamp = L"\U0001F525";  // emoji placed by the Stamp tool
+    bool textPill = false;            // new Text layers get a filled background
+    std::shared_ptr<const Image> sticker;  // GIF frame placed by the Sticker tool
+    // Emoji picker (Pop::Emoji); the catalog is loaded when it first opens. Recent + every category form one
+    // scrolling list with section headers; the category row jumps to a section and follows the scroll position.
+    int pickCat = 0;                  // section in view: 0 Recent, 1.. catalog categories
+    bool pickCatPinned = false;       // a category tab was clicked: keep it highlighted until the user scrolls
+    std::wstring pickQuery;
+    float pickScroll = 0.0f;
+    std::vector<std::wstring> pickItems;               // all sections back to back, or the search hits
+    std::vector<std::pair<int, int>> pickSections;     // first item, count (empty while searching)
     wchar_t pendingHigh = 0;          // high surrogate of an emoji typed through the system emoji panel
     COLORREF customColors[16]{};      // ChooseColor's custom slots
     std::vector<Annot> annots;
+    // History: whole-list snapshots before each change (add, move, delete), newest last; any new change clears redo.
+    std::vector<std::vector<Annot>> undo, redo;
+    // Select tool: picked layer (index into annots, -1 none), last drag point and the list before the drag began.
+    int picked = -1;
+    D2D1_POINT_2F grab{};
+    int handle = -1;                  // Select drag: -1 moves the layer, else the resize handle (Annot_Handles index)
+    bool shifted = false;
+    std::vector<Annot> dragFrom;
     Annot cur;
     bool editing = false;
     Annot edit;
@@ -142,6 +168,8 @@ void EnsureFonts(float s) {
     g.fHex  = gfx::Font(12.5f * s, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     g.fDock = gfx::Font(13.5f * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     g.fHint = gfx::Font(12.5f * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
+    g.fField = gfx::Font(12.5f * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    g.fSection = gfx::Font(11.5f * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     g.fEmoji.Reset();
     if (SUCCEEDED(gfx::DW()->CreateTextFormat(L"Segoe UI Emoji", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                                               DWRITE_FONT_STRETCH_NORMAL, 19.0f * s, L"", &g.fEmoji))) {
@@ -267,6 +295,10 @@ bool CreateDevice() {
 }
 
 void DiscardDevice() {
+    for (const Annot& a : g.annots) {
+        a.bitmap.Reset();
+        a.bitmapRt = nullptr;
+    }
     g.shot.Reset();
     g.brush.Reset();
     g.rt.Reset();
@@ -288,11 +320,40 @@ void SetColor(uint32_t c) {
     Invalidate();
 }
 
+// Records `before` as one undo step; any new change ends the redo history.
+void PushHistory(std::vector<Annot>&& before) {
+    g.undo.push_back(std::move(before));
+    g.redo.clear();
+    g.redo.shrink_to_fit();
+}
+
+// Every user-made layer goes through here.
+void AddAnnot(Annot&& a) {
+    PushHistory(std::vector<Annot>(g.annots));
+    g.annots.push_back(std::move(a));
+}
+
+void Deselect() {
+    g.picked = -1;
+    g.handle = -1;
+    g.shifted = false;
+    g.dragFrom.clear();
+    g.dragFrom.shrink_to_fit();
+}
+
+void DeletePicked() {
+    if (g.picked < 0 || g.picked >= static_cast<int>(g.annots.size())) return;
+    PushHistory(std::vector<Annot>(g.annots));
+    g.annots.erase(g.annots.begin() + g.picked);
+    Deselect();
+    Invalidate();
+}
+
 void EndText(bool commit) {
     if (!g.editing) return;
     KillTimer(g.hwnd, kTimerCaret);
     g.editing = false;
-    if (commit && g.edit.text.find_first_not_of(L" \t\n") != std::wstring::npos) g.annots.push_back(std::move(g.edit));
+    if (commit && g.edit.text.find_first_not_of(L" \t\n") != std::wstring::npos) AddAnnot(std::move(g.edit));
     g.edit = Annot{};
     Invalidate();
 }
@@ -303,6 +364,7 @@ void BeginText(POINT p) {
     g.edit.tool = Tool::Text;
     g.edit.color = g.color;
     g.edit.width = StrokePx();
+    g.edit.pill = g.textPill;
     g.edit.pts = { PF(p) };
     g.caretOn = true;
     const UINT blink = GetCaretBlinkTime();
@@ -348,8 +410,146 @@ void PlaceStamp(POINT p) {
     a.width = StrokePx();
     a.pts = { PF(p) };
     a.text = g.stamp;
-    g.annots.push_back(std::move(a));
+    AddAnnot(std::move(a));
+    Emoji_PushRecent(g.stamp);
     Invalidate();
+}
+
+int NextStep() {
+    int n = 1;
+    for (const Annot& a : g.annots) n += a.tool == Tool::Step ? 1 : 0;
+    return n;
+}
+
+void PlaceStep(POINT p) {
+    Annot a;
+    a.tool = Tool::Step;
+    a.color = g.color;
+    a.width = StrokePx();
+    a.pts = { PF(p) };
+    a.text = std::to_wstring(NextStep());
+    AddAnnot(std::move(a));
+    Invalidate();
+}
+
+void PlaceSticker(POINT p) {
+    if (!g.sticker) return;
+    Annot a;
+    a.tool = Tool::Sticker;
+    a.width = StrokePx();
+    a.pts = { PF(p) };
+    a.image = g.sticker;
+    AddAnnot(std::move(a));
+    Invalidate();
+}
+
+// Rebuilds the emoji list: search hits, or Recent followed by every catalog category (one section each).
+void PickRefresh() {
+    g.pickScroll = 0.0f;
+    g.pickCat = 0;
+    g.pickCatPinned = false;
+    g.pickSections.clear();
+    if (!g.pickQuery.empty()) {
+        g.pickItems = Emoji_Search(g.pickQuery);
+        return;
+    }
+    g.pickItems = Emoji_Recent();
+    g.pickSections.emplace_back(0, static_cast<int>(g.pickItems.size()));
+    for (const EmojiCategory& c : Emoji_Categories()) {
+        const int first = static_cast<int>(g.pickItems.size());
+        for (const EmojiItem& e : c.items) g.pickItems.push_back(e.glyph);
+        g.pickSections.emplace_back(first, static_cast<int>(c.items.size()));
+    }
+}
+
+constexpr float kPickHeader = 24.0f;  // section title height (DIPs at scale 1)
+
+// Top of section `i` inside the scrolling grid.
+float PickSectionTop(size_t i, float s) {
+    float y = 0.0f;
+    for (size_t k = 0; k < i && k < g.pickSections.size(); ++k)
+        y += kPickHeader * s + static_cast<float>((g.pickSections[k].second + kPickCols - 1) / kPickCols) * 32.0f * s;
+    return y;
+}
+
+void OpenPicker() {
+    Emoji_Load();
+    g.pickQuery.clear();
+    PickRefresh();
+    g.popover = Pop::Emoji;
+}
+
+// Category tab: clears the search and scrolls to that section.
+void PickJump(int cat) {
+    if (!g.pickQuery.empty() || g.pickSections.empty()) {
+        g.pickQuery.clear();
+        PickRefresh();
+    }
+    g.pickScroll = PickSectionTop(static_cast<size_t>(cat), SelScale());
+    g.pickCat = cat;
+    g.pickCatPinned = true;
+}
+
+// Closes the Emoji picker and frees its grid (the catalog stays loaded until the overlay closes).
+void ClosePicker() {
+    if (g.popover == Pop::Emoji) g.popover = Pop::None;
+    g.pickItems.clear();
+    g.pickItems.shrink_to_fit();
+    g.pickSections.clear();
+    g.pickSections.shrink_to_fit();
+    g.pickQuery.clear();
+    g.pickQuery.shrink_to_fit();
+}
+
+void SelectGif(size_t index) {
+    g.sticker = Gif_Frame(index);
+    if (!g.sticker) return;
+    g.tool = Tool::Sticker;
+    g.popover = Pop::None;
+    Invalidate();
+}
+
+void ImportGif() {
+    if (App_Headless()) return;
+    std::vector<wchar_t> buf(32768, L'\0');
+    OPENFILENAMEW ofn{ sizeof(ofn) };
+    ofn.hwndOwner = g.hwnd;
+    ofn.lpstrFilter = L"GIF (*.gif)\0*.gif\0";
+    ofn.lpstrFile = buf.data();
+    ofn.nMaxFile = static_cast<DWORD>(buf.size());
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    std::vector<std::wstring> files;
+    const std::wstring first = buf.data();
+    const wchar_t* p = buf.data() + first.size() + 1;
+    if (!*p) files.push_back(first);  // a single file: the buffer holds its full path
+    for (; *p; p += wcslen(p) + 1) files.push_back(first + L"\\" + p);
+    int added = 0;
+    for (auto it = files.rbegin(); it != files.rend(); ++it) added += Gif_Add(*it) ? 1 : 0;
+    if (added) SelectGif(0);
+    else App_Toast(T(S::PickerGif), T(S::GifImportFailed));
+}
+
+void PasteGif() {
+    if (Gif_AddFromClipboard(g.hwnd) > 0) {
+        SelectGif(0);
+    }
+}
+
+// Search box typing (Emoji tab). False = not a search character (emoji go to the stamp instead).
+bool PickType(wchar_t ch) {
+    if (ch == L'\b') {
+        if (!g.pickQuery.empty()) g.pickQuery.pop_back();
+    } else if (ch < 32) {
+        return true;  // Enter / Esc / Tab: handled on WM_KEYDOWN
+    } else if ((IsCharAlphaNumericW(ch) || ch == L' ' || ch == L'-') && !IS_HIGH_SURROGATE(ch) && !IS_LOW_SURROGATE(ch)) {
+        if (g.pickQuery.size() < 32) g.pickQuery.push_back(ch);
+    } else {
+        return false;
+    }
+    PickRefresh();
+    Invalidate();
+    return true;
 }
 
 bool IsEmojiJoiner(uint32_t cp) {
@@ -417,16 +617,34 @@ bool InPalette(uint32_t c) {
 }
 
 void Undo() {
-    if (g.editing) EndText(false);
-    else if (!g.annots.empty()) g.annots.pop_back();
+    if (g.editing) {
+        EndText(false);
+    } else if (!g.undo.empty()) {
+        Deselect();
+        g.redo.push_back(std::move(g.annots));
+        g.annots = std::move(g.undo.back());
+        g.undo.pop_back();
+    }
     if (g.annots.empty()) g.annots.shrink_to_fit();
+    if (g.undo.empty()) g.undo.shrink_to_fit();
+    Invalidate();
+}
+
+void Redo() {
+    if (g.editing) EndText(true);
+    if (g.redo.empty()) return;
+    Deselect();
+    g.undo.push_back(std::move(g.annots));
+    g.annots = std::move(g.redo.back());
+    g.redo.pop_back();
+    if (g.redo.empty()) g.redo.shrink_to_fit();
     Invalidate();
 }
 
 D2D1_POINT_2F Constrain(D2D1_POINT_2F a, D2D1_POINT_2F b, Tool t) {
     if (!(GetKeyState(VK_SHIFT) & 0x8000)) return b;
     const float dx = b.x - a.x, dy = b.y - a.y;
-    if (t == Tool::Rect || t == Tool::Pixelate) {
+    if (t == Tool::Rect || t == Tool::Pixelate || t == Tool::Spotlight) {
         const float m = std::max(std::fabs(dx), std::fabs(dy));
         return gfx::P(a.x + std::copysign(m, dx), a.y + std::copysign(m, dy));
     }
@@ -444,6 +662,7 @@ void StartStroke(POINT p) {
     g.cur.tool = g.tool;
     g.cur.color = g.color;
     g.cur.width = StrokePx();
+    g.cur.zoom = (GetKeyState(VK_SHIFT) & 0x8000) ? 3.0f : 2.0f;
     if (g.tool == Tool::Pen || g.tool == Tool::Highlighter) g.cur.pts = { PF(p) };
     else g.cur.pts = { PF(p), PF(p) };
     g.drag = Drag::Draw;
@@ -457,7 +676,7 @@ void ExtendStroke(POINT p) {
         const float dx = f.x - last.x, dy = f.y - last.y;
         if (dx * dx + dy * dy >= 2.25f) a.pts.push_back(f);
     } else if (a.pts.size() >= 2) {
-        a.pts[1] = Constrain(a.pts[0], f, a.tool);
+        a.pts[1] = a.tool == Tool::Magnifier ? f : Constrain(a.pts[0], f, a.tool);
     }
 }
 
@@ -468,11 +687,13 @@ void FinishStroke() {
         keep = !a.pts.empty();
     } else if (a.pts.size() >= 2) {
         const float dx = std::fabs(a.pts[1].x - a.pts[0].x), dy = std::fabs(a.pts[1].y - a.pts[0].y);
-        keep = a.tool == Tool::Arrow ? (dx * dx + dy * dy >= 16.0f) : (dx >= 3.0f && dy >= 3.0f);
+        keep = a.tool == Tool::Arrow       ? (dx * dx + dy * dy >= 16.0f)
+             : a.tool == Tool::Magnifier ? (dx * dx + dy * dy >= 64.0f)
+                                         : (dx >= 3.0f && dy >= 3.0f);
     }
     if (keep) {
         a.pts.shrink_to_fit();
-        g.annots.push_back(std::move(a));
+        AddAnnot(std::move(a));
     }
     g.cur = Annot{};
 }
@@ -500,10 +721,46 @@ void DrawAnnotations() {
     g.rt->PushAxisAlignedClip(gfx::R(static_cast<float>(g.sel.left), static_cast<float>(g.sel.top),
                                      static_cast<float>(g.sel.right), static_cast<float>(g.sel.bottom)),
                               D2D1_ANTIALIAS_MODE_ALIASED);
-    Annot_DrawAll(g.rt.Get(), g.annots, src);
+    const D2D1_RECT_F area = gfx::R(static_cast<float>(g.sel.left), static_cast<float>(g.sel.top), static_cast<float>(g.sel.right),
+                                    static_cast<float>(g.sel.bottom));
+    Annot_DrawSpotlights(g.rt.Get(), area, g.annots, g.drag == Drag::Draw ? &g.cur : nullptr);
+    for (const Annot& a : g.annots) Annot_Draw(g.rt.Get(), a, src, false);
     if (g.drag == Drag::Draw) Annot_Draw(g.rt.Get(), g.cur, src, false);
     if (g.editing) Annot_Draw(g.rt.Get(), g.edit, src, g.caretOn);
     g.rt->PopAxisAlignedClip();
+    if (g.tool == Tool::Select && g.picked >= 0 && g.picked < static_cast<int>(g.annots.size())) {
+        // Subtle selection box around the picked layer: dark halo + accent outline + faint fill.
+        const float s = SelScale();
+        const D2D1_RECT_F b = gfx::Inflate(Annot_Bounds(g.annots[static_cast<size_t>(g.picked)]), 5.0f * s);
+        g.rt->FillRectangle(b, B(theme::Accent, 0.08f));
+        g.rt->DrawRectangle(b, B(0x000000, 0.45f), 3.0f * s);
+        g.rt->DrawRectangle(b, B(theme::Accent), 1.5f * s);
+        // Resize handles: white squares on the box corners (round dots on arrow endpoints).
+        const Annot& a = g.annots[static_cast<size_t>(g.picked)];
+        const float r = 4.5f * s;
+        for (const D2D1_POINT_2F& q : Annot_Handles(a, 5.0f * s)) {
+            if (a.tool == Tool::Arrow) {
+                const D2D1_ELLIPSE e = D2D1::Ellipse(q, r, r);
+                g.rt->FillEllipse(e, B(0xFFFFFF));
+                g.rt->DrawEllipse(e, B(theme::Accent), 1.5f * s);
+            } else {
+                const D2D1_RECT_F hr = gfx::R(q.x - r, q.y - r, q.x + r, q.y + r);
+                g.rt->FillRectangle(hr, B(0xFFFFFF));
+                g.rt->DrawRectangle(hr, B(theme::Accent), 1.5f * s);
+            }
+        }
+    }
+}
+
+// Select tool: resize handle of the picked layer under `p`, or -1.
+int PickedHandleAt(POINT p) {
+    if (g.tool != Tool::Select || g.picked < 0 || g.picked >= static_cast<int>(g.annots.size())) return -1;
+    const float s = SelScale(), reach = 7.0f * s;
+    const std::vector<D2D1_POINT_2F> hs = Annot_Handles(g.annots[static_cast<size_t>(g.picked)], 5.0f * s);
+    for (size_t i = 0; i < hs.size(); ++i)
+        if (std::fabs(hs[i].x - static_cast<float>(p.x)) <= reach && std::fabs(hs[i].y - static_cast<float>(p.y)) <= reach)
+            return static_cast<int>(i);
+    return -1;
 }
 
 void DrawSelection(float s) {
@@ -543,6 +800,7 @@ void DrawSelection(float s) {
 
 std::wstring TipFor(int id) {
     switch (id) {
+    case DSelect:      return T(S::ToolSelect);
     case DArrow:       return T(S::ToolArrow);
     case DRect:        return T(S::ToolRect);
     case DPen:         return T(S::ToolPen);
@@ -550,14 +808,27 @@ std::wstring TipFor(int id) {
     case DPixelate:    return T(S::ToolPixelate);
     case DText:        return T(S::ToolText);
     case DStamp:       return T(S::ToolEmoji);
+    case DStep:        return T(S::ToolStep);
+    case DSpotlight:   return T(S::ToolSpotlight);
+    case DMagnifier:   return T(S::ToolMagnifier);
+    case DPillToggle:  return T(S::ToolTextPill);
     case DCustomColor: return T(S::ToolCustomColor);
     case DEmojiMore:   return std::wstring(T(S::ToolMoreEmoji)) + L"  Win+.";
+    case DGifImport:   return std::wstring(T(S::GifImport)) + L"  \u2022  " + T(S::GifHint);
     case DColor:       return T(S::ToolColor);
     case DUndo:        return std::wstring(T(S::ToolUndo)) + L"  Ctrl+Z";
+    case DRedo:        return std::wstring(T(S::ToolRedo)) + L"  Ctrl+Y";
     case DOcr:         return T(S::OcrTip);
     case DPin:         return std::wstring(T(S::PinToScreen)) + L"  Ctrl+P";
     case DSave:        return std::wstring(T(S::OvSave)) + L"  Ctrl+S";
-    default:           return {};
+    default:
+        if (id >= DPickCat0 && id < DPickItem0) {
+            if (id == DPickCat0) return T(S::EmojiRecent);
+            const auto& cats = Emoji_Categories();
+            const size_t i = static_cast<size_t>(id - DPickCat0 - 1);
+            if (i < cats.size()) return g_lang.load() == Lang::TR ? cats[i].tr : cats[i].en;
+        }
+        return {};
     }
 }
 
@@ -565,7 +836,7 @@ std::wstring TipFor(int id) {
 void DrawPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, float ml, float mr, float mt, float mb) {
     const float pp = 10.0f * s, sw = 22.0f * s, sg = 8.0f * s, wb = 28.0f * s, sep = 15.0f * s;
     const float ph = pp + sw * 2.0f + sg + pp;
-    const float pw = pp + 6.0f * sw + 5.0f * sg + sg + sw + sep + 4.0f * wb + pp;
+    const float pw = pp + 6.0f * sw + 5.0f * sg + sg + sw + sep + 4.0f * wb + sep + wb + pp;
     const float px = std::clamp((anchor.left + anchor.right) * 0.5f - pw * 0.5f, ml, std::max(ml, mr - pw));
     float py = dock.bottom + 8.0f * s;
     if (py + ph > mb) py = dock.top - 8.0f * s - ph;
@@ -620,12 +891,32 @@ void DrawPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, fl
                           B(selected ? theme::Accent : (hot ? theme::Text : theme::TextDim)));
         cx += wb;
     }
+    // Text background (pill) toggle.
+    const float lx2 = cx + sep * 0.5f;
+    g.rt->DrawLine(gfx::P(lx2, py + 10.0f * s), gfx::P(lx2, py + ph - 10.0f * s), B(kDockBorder), 1.0f);
+    cx += sep;
+    const D2D1_RECT_F tr = gfx::R(cx, cy - wb * 0.5f, cx + wb, cy + wb * 0.5f);
+    g.dock.emplace_back(tr, DPillToggle);
+    const bool hot = g.dockHover == DPillToggle;
+    if (g.textPill) gfx::FillRound(g.rt.Get(), tr, 7.0f * s, B(theme::Accent, 0.16f));
+    else if (hot) gfx::FillRound(g.rt.Get(), tr, 7.0f * s, B(kDockHot));
+    const D2D1_RECT_F pill = gfx::R(tr.left + 4.0f * s, cy - 7.0f * s, tr.right - 4.0f * s, cy + 7.0f * s);
+    const uint32_t pc = g.textPill ? theme::Accent : (hot ? theme::AccentHi : theme::IconFg);
+    if (g.textPill) gfx::FillRound(g.rt.Get(), pill, 7.0f * s, B(pc));
+    else gfx::StrokeRound(g.rt.Get(), pill, 7.0f * s, B(pc), 1.4f * s);
+    const float ic = 5.5f * s;
+    DrawIcon(g.rt.Get(), Icon::Text, gfx::R((tr.left + tr.right) * 0.5f - ic, cy - ic, (tr.left + tr.right) * 0.5f + ic, cy + ic),
+             B(g.textPill ? 0xFFFFFF : pc), 1.4f * s);
 }
 
-// Emoji popover: 10 popular stamps | "..." (system emoji panel).
-void DrawEmojiPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, float ml, float mr, float mt, float mb) {
-    const float pp = 8.0f * s, eb = 34.0f * s, sep = 13.0f * s, ph = pp + eb + pp;
-    const float pw = pp + static_cast<float>(kStampCount) * eb + sep + eb + pp;
+// Emoji picker: search box, category row (Recent + catalog, small "GIF" import, "..." system panel) and one
+// vertically scrolling 10-column grid holding every section under its own header (or the search hits).
+// Only rows inside the viewport are drawn, with the system color emoji font.
+void DrawPicker(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, float ml, float mr, float mt, float mb) {
+    const float pp = 8.0f * s, cell = 32.0f * s, gap = 6.0f * s, rowH = 30.0f * s, head = kPickHeader * s;
+    const float gridW = cell * kPickCols, gridH = cell * kPickRows;
+    const float pw = pp + gridW + pp;
+    const float ph = pp + rowH + gap + cell + gap + gridH + pp;
     const float px = std::clamp((anchor.left + anchor.right) * 0.5f - pw * 0.5f, ml, std::max(ml, mr - pw));
     float py = dock.bottom + 8.0f * s;
     if (py + ph > mb) py = dock.top - 8.0f * s - ph;
@@ -634,30 +925,136 @@ void DrawEmojiPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& doc
     g.popRect = pr;
     gfx::FillRound(g.rt.Get(), pr, 10.0f * s, B(kDockBg));
     gfx::StrokeRound(g.rt.Get(), gfx::Inflate(pr, -0.5f), 9.5f * s, B(kDockBorder), 1.0f);
+    const float left = px + pp, right = px + pw - pp;
+    float y = py + pp;
 
-    float cx = px + pp;
-    const float by = py + pp;
-    for (int i = 0; i < kStampCount; ++i) {
-        const int id = DEmoji0 + i;
-        const D2D1_RECT_F r = gfx::R(cx, by, cx + eb, by + eb);
-        g.dock.emplace_back(r, id);
-        if (g.stamp == kStamps[i]) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(theme::Accent, 0.16f));
-        else if (g.dockHover == id) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(kDockHot));
-        if (g.fEmoji)
-            g.rt->DrawText(kStamps[i], static_cast<UINT32>(wcslen(kStamps[i])), g.fEmoji.Get(), r, B(theme::Text),
-                           D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-        cx += eb;
+    // Search box (typing goes here while the picker is open).
+    const D2D1_RECT_F sb = gfx::R(left, y, right, y + rowH);
+    g.dock.emplace_back(sb, DPickSearch);
+    gfx::FillRound(g.rt.Get(), sb, 7.0f * s, B(0x23252B));
+    gfx::StrokeRound(g.rt.Get(), gfx::Inflate(sb, -0.5f), 6.5f * s, B(g.pickQuery.empty() ? kDockBorder : theme::Accent), 1.0f);
+    const float mcx = sb.left + 14.0f * s, mcy = (sb.top + sb.bottom) * 0.5f - 1.0f * s;
+    g.rt->DrawEllipse(D2D1::Ellipse(gfx::P(mcx, mcy), 4.5f * s, 4.5f * s), B(theme::TextDim), 1.4f * s);
+    g.rt->DrawLine(gfx::P(mcx + 3.3f * s, mcy + 3.3f * s), gfx::P(mcx + 7.0f * s, mcy + 7.0f * s), B(theme::TextDim), 1.4f * s);
+    const D2D1_RECT_F tr = gfx::R(sb.left + 28.0f * s, sb.top, sb.right - 10.0f * s, sb.bottom);
+    if (g.pickQuery.empty()) {
+        gfx::Text(g.rt.Get(), g.fField.Get(), T(S::EmojiSearch), tr, B(theme::TextMuted));
+    } else {
+        gfx::Text(g.rt.Get(), g.fField.Get(), g.pickQuery, tr, B(theme::Text));
+        const float cx = std::min(tr.left + gfx::TextWidth(g.fField.Get(), g.pickQuery) + 1.5f * s, tr.right);
+        if (g.caretOn) g.rt->DrawLine(gfx::P(cx, sb.top + 8.0f * s), gfx::P(cx, sb.bottom - 8.0f * s), B(theme::Text), 1.2f * s);
     }
-    const float lx = cx + sep * 0.5f;
-    g.rt->DrawLine(gfx::P(lx, py + 10.0f * s), gfx::P(lx, py + ph - 10.0f * s), B(kDockBorder), 1.0f);
-    cx += sep;
-    const D2D1_RECT_F more = gfx::R(cx, by, cx + eb, by + eb);
+    y += rowH + gap;
+
+    // Grid geometry + scroll clamp (the category row below reads the section in view).
+    const float gridTop = y + cell + gap;
+    const D2D1_RECT_F grid = gfx::R(left, gridTop, right, gridTop + gridH);
+    const int n = static_cast<int>(g.pickItems.size());
+    const bool sections = g.pickQuery.empty() && !g.pickSections.empty();
+    const float content = sections ? PickSectionTop(g.pickSections.size(), s)
+                                   : static_cast<float>((n + kPickCols - 1) / kPickCols) * cell;
+    const float maxScroll = std::max(0.0f, content - gridH);
+    g.pickScroll = std::clamp(g.pickScroll, 0.0f, maxScroll);
+    if (sections && !g.pickCatPinned) {
+        g.pickCat = 0;
+        for (size_t i = 1; i < g.pickSections.size(); ++i)
+            if (PickSectionTop(i, s) <= g.pickScroll + 1.0f) g.pickCat = static_cast<int>(i);
+    }
+
+    // Category row: Recent + catalog | GIF import | "..." (system emoji panel).
+    const auto& cats = Emoji_Categories();
+    const int catCount = std::min(static_cast<int>(cats.size()) + 1, 10);
+    const float catW = (gridW - 2.0f * cell) / static_cast<float>(catCount);
+    for (int i = 0; i < catCount; ++i) {
+        const int id = DPickCat0 + i;
+        const float cx = left + catW * static_cast<float>(i);
+        const D2D1_RECT_F r = gfx::R(cx, y, cx + catW, y + cell);
+        g.dock.emplace_back(r, id);
+        const bool active = g.pickQuery.empty() && g.pickCat == i;
+        if (active) {
+            gfx::FillRound(g.rt.Get(), gfx::Inflate(r, -1.0f * s), 8.0f * s, B(theme::Accent, 0.16f));
+            g.rt->FillRectangle(gfx::R(r.left + 7.0f * s, r.bottom - 2.0f * s, r.right - 7.0f * s, r.bottom), B(theme::Accent));
+        } else if (g.dockHover == id) {
+            gfx::FillRound(g.rt.Get(), gfx::Inflate(r, -1.0f * s), 8.0f * s, B(kDockHot));
+        }
+        const std::wstring icon = i == 0 ? std::wstring(L"\U0001F558") : cats[static_cast<size_t>(i - 1)].icon;
+        if (g.fEmoji)
+            g.rt->DrawText(icon.c_str(), static_cast<UINT32>(icon.size()), g.fEmoji.Get(), gfx::Inflate(r, -3.0f * s),
+                           B(theme::Text, active ? 1.0f : 0.62f), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    }
+    const D2D1_RECT_F gif = gfx::R(right - 2.0f * cell, y, right - cell, y + cell);
+    g.dock.emplace_back(gif, DGifImport);
+    const bool gifHot = g.dockHover == DGifImport;
+    const D2D1_RECT_F gifPill = gfx::R(gif.left + 3.0f * s, gif.top + 8.0f * s, gif.right - 3.0f * s, gif.bottom - 8.0f * s);
+    if (gifHot) gfx::FillRound(g.rt.Get(), gfx::Inflate(gif, -1.0f * s), 8.0f * s, B(kDockHot));
+    gfx::StrokeRound(g.rt.Get(), gifPill, 4.0f * s, B(gifHot ? theme::AccentHi : theme::TextMuted), 1.0f * s);
+    gfx::Text(g.rt.Get(), g.fHint.Get(), T(S::PickerGif), gifPill, B(gifHot ? theme::AccentHi : theme::TextDim));
+    const D2D1_RECT_F more = gfx::R(right - cell, y, right, y + cell);
     g.dock.emplace_back(more, DEmojiMore);
-    const bool hot = g.dockHover == DEmojiMore;
-    if (hot) gfx::FillRound(g.rt.Get(), more, 8.0f * s, B(kDockHot));
+    const bool moreHot = g.dockHover == DEmojiMore;
+    if (moreHot) gfx::FillRound(g.rt.Get(), gfx::Inflate(more, -1.0f * s), 8.0f * s, B(kDockHot));
     const float my = (more.top + more.bottom) * 0.5f, mx = (more.left + more.right) * 0.5f, d = 2.0f * s;
     for (int i = -1; i <= 1; ++i)
-        g.rt->FillEllipse(D2D1::Ellipse(gfx::P(mx + static_cast<float>(i) * 6.0f * s, my), d, d), B(hot ? theme::AccentHi : theme::IconFg));
+        g.rt->FillEllipse(D2D1::Ellipse(gfx::P(mx + static_cast<float>(i) * 6.0f * s, my), d, d), B(moreHot ? theme::AccentHi : theme::IconFg));
+    g.rt->FillRectangle(gfx::R(left, y + cell + gap * 0.5f, right, y + cell + gap * 0.5f + 1.0f), B(kDockBorder));
+
+    // Grid
+    if (n == 0) {
+        gfx::Text(g.rt.Get(), g.fHint.Get(), T(S::EmojiNoResults), grid, B(theme::TextMuted));
+        return;
+    }
+    auto visible = [&](D2D1_RECT_F r) {  // hit rect clipped to the grid
+        r.top = std::max(r.top, grid.top);
+        r.bottom = std::min(r.bottom, grid.bottom);
+        return r;
+    };
+    auto drawItems = [&](int first, int count, float top) {  // `top`: content y of the section's first row
+        const int rows = (count + kPickCols - 1) / kPickCols;
+        const int r0 = std::max(0, static_cast<int>((g.pickScroll - top) / cell));
+        const int r1 = std::min(rows, static_cast<int>((g.pickScroll + gridH - top) / cell) + 1);
+        for (int row = r0; row < r1; ++row) {
+            for (int col = 0; col < kPickCols; ++col) {
+                const int k = row * kPickCols + col;
+                if (k >= count) break;
+                const int i = first + k;
+                const float ty = grid.top + top + static_cast<float>(row) * cell - g.pickScroll;
+                const float tx = left + static_cast<float>(col) * cell;
+                const D2D1_RECT_F r = gfx::R(tx, ty, tx + cell, ty + cell);
+                const int id = DPickItem0 + i;
+                g.dock.emplace_back(visible(r), id);
+                const std::wstring& e = g.pickItems[static_cast<size_t>(i)];
+                if (g.tool == Tool::Stamp && e == g.stamp) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(theme::Accent, 0.16f));
+                else if (g.dockHover == id) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(kDockHot));
+                if (g.fEmoji)
+                    g.rt->DrawText(e.c_str(), static_cast<UINT32>(e.size()), g.fEmoji.Get(), r, B(theme::Text),
+                                   D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            }
+        }
+    };
+    g.rt->PushAxisAlignedClip(grid, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (!sections) {
+        drawItems(0, n, 0.0f);
+    } else {
+        float top = 0.0f;
+        for (size_t i = 0; i < g.pickSections.size(); ++i) {
+            const auto [first, count] = g.pickSections[i];
+            const float height = head + static_cast<float>((count + kPickCols - 1) / kPickCols) * cell;
+            if (top + height > g.pickScroll && top < g.pickScroll + gridH) {
+                const float hy = grid.top + top - g.pickScroll;
+                const std::wstring title = i == 0 ? std::wstring(T(S::EmojiRecent))
+                                                  : (g_lang.load() == Lang::TR ? cats[i - 1].tr : cats[i - 1].en);
+                gfx::Text(g.rt.Get(), g.fSection.Get(), title, gfx::R(left + 6.0f * s, hy + 4.0f * s, right, hy + head), B(theme::TextDim));
+                drawItems(first, count, top + head);
+            }
+            top += height;
+        }
+    }
+    g.rt->PopAxisAlignedClip();
+    if (maxScroll > 0.0f) {
+        const float bh = std::max(24.0f * s, gridH * gridH / content);
+        const float by = grid.top + (gridH - bh) * (g.pickScroll / maxScroll);
+        gfx::FillRound(g.rt.Get(), gfx::R(right + 2.0f * s, by, right + 5.0f * s, by + bh), 1.5f * s, B(0xFFFFFF, 0.25f));
+    }
 }
 
 void DrawDock(float s) {
@@ -669,7 +1066,7 @@ void DrawDock(float s) {
     const float pad = 6.0f * s, btn = 36.0f * s, gap = 4.0f * s, sep = 13.0f * s, h = 48.0f * s;
     const std::wstring copyText = T(S::OvCopy);
     const float copyW = gfx::TextWidth(g.fDock.Get(), copyText) + 52.0f * s;
-    const float w = pad + btn * static_cast<float>(kToolCount + 1) + sep + btn * 4.0f + gap + copyW + pad;
+    const float w = pad + btn * static_cast<float>(kToolCount + 2) + sep + btn * 5.0f + gap + copyW + pad;
 
     RECT mon = MonitorRect(SelCenter());
     const float ml = static_cast<float>(mon.left) + 8.0f * s, mr = static_cast<float>(mon.right) - 8.0f * s;
@@ -709,11 +1106,18 @@ void DrawDock(float s) {
     };
 
     static constexpr Icon kToolIcons[kToolCount] = { Icon::Arrow, Icon::Square, Icon::Pen, Icon::Highlighter,
-                                                     Icon::Pixelate, Icon::Text, Icon::Smiley };
+                                                     Icon::Pixelate, Icon::Text, Icon::Smiley, Icon::Step, Icon::Spotlight,
+                                                     Icon::Magnifier };
+    {
+        const bool active = g.tool == Tool::Select, hot = g.dockHover == DSelect;
+        const D2D1_RECT_F r = slot(DSelect);
+        background(r, active, hot);
+        icon(r, Icon::Cursor, active ? theme::Accent : (hot ? theme::AccentHi : theme::IconFg));
+    }
     D2D1_RECT_F stampBtn{};
     for (int i = 0; i < kToolCount; ++i) {
         const int id = DArrow + i;
-        const bool active = static_cast<int>(g.tool) == id;
+        const bool active = static_cast<int>(g.tool) == id || (id == DStamp && g.tool == Tool::Sticker);
         const bool hot = g.dockHover == id;
         const D2D1_RECT_F r = slot(id);
         if (id == DStamp) stampBtn = r;
@@ -731,12 +1135,19 @@ void DrawDock(float s) {
     }
     separator();
 
-    const bool canUndo = !g.annots.empty() || g.editing;
+    const bool canUndo = !g.undo.empty() || g.editing;
     {
         const D2D1_RECT_F r = slot(DUndo);
         const bool hot = g.dockHover == DUndo && canUndo;
         background(r, false, hot);
         icon(r, Icon::Undo, canUndo ? (hot ? theme::AccentHi : theme::IconFg) : theme::TextMuted);
+    }
+    const bool canRedo = !g.redo.empty();
+    {
+        const D2D1_RECT_F r = slot(DRedo);
+        const bool hot = g.dockHover == DRedo && canRedo;
+        background(r, false, hot);
+        icon(r, Icon::Redo, canRedo ? (hot ? theme::AccentHi : theme::IconFg) : theme::TextMuted);
     }
     for (auto [id, ic] : { std::pair{ DOcr, Icon::Ocr }, std::pair{ DPin, Icon::Pin }, std::pair{ DSave, Icon::Save } }) {
         const D2D1_RECT_F r = slot(id);
@@ -757,9 +1168,9 @@ void DrawDock(float s) {
     g.dock.emplace_back(cr, DCopy);
 
     if (g.popover == Pop::Color) DrawPopover(s, colorBtn, dock, ml, mr, mt, mb);
-    else if (g.popover == Pop::Emoji) DrawEmojiPopover(s, stampBtn, dock, ml, mr, mt, mb);
+    else if (g.popover == Pop::Emoji) DrawPicker(s, stampBtn, dock, ml, mr, mt, mb);
     const bool popOpen = g.popover != Pop::None;
-    if (popOpen && g.dockHover != DCustomColor && g.dockHover != DEmojiMore) return;  // swatches/emoji need no tip
+    if (popOpen && g.dockHover < DSwatch0) return;  // while a popover is open only its own buttons get tips
 
     // Tooltip for the hovered icon button (on the far side of an open popover).
     const std::wstring tip = TipFor(g.dockHover);
@@ -829,12 +1240,14 @@ void DrawVideoDock(float s) {
 }
 
 void DrawBrushPreview() {
-    if (g.tool == Tool::Stamp && InsideSel(g.mouse) && !g.stamp.empty()) {
+    if ((g.tool == Tool::Stamp || g.tool == Tool::Step || g.tool == Tool::Sticker) && InsideSel(g.mouse)) {
         Annot a;
-        a.tool = Tool::Stamp;
+        a.tool = g.tool;
+        a.color = g.color;
         a.width = StrokePx();
         a.pts = { PF(g.mouse) };
-        a.text = g.stamp;
+        a.text = g.tool == Tool::Step ? std::to_wstring(NextStep()) : g.stamp;
+        a.image = g.sticker;
         g.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                               D2D1::IdentityMatrix(), 0.55f),
                         nullptr);
@@ -936,6 +1349,8 @@ void DrawHint(float s) {
 }
 
 void Paint() {
+    // Whatever path closed the picker (click outside, Esc, tool change, pick), its grid is freed on the next frame.
+    if (g.popover != Pop::Emoji && (!g.pickItems.empty() || !g.pickSections.empty())) ClosePicker();
     if (!CreateDevice()) return;
     const float sMouse = ScaleAt(g.mouse);
     const float sSel = SelUsable() ? SelScale() : sMouse;
@@ -1056,17 +1471,29 @@ void ActionPickColor(POINT p) {
 }
 
 void RunDock(int id) {
-    if (id == DEmojiMore) {
+    if (id >= DPickItem0) {
+        const size_t i = static_cast<size_t>(id - DPickItem0);
+        if (i < g.pickItems.size()) {
+            g.stamp = g.pickItems[i];
+            g.tool = Tool::Stamp;
+            g.popover = Pop::None;
+        }
+    } else if (id >= DPickCat0) {
+        PickJump(id - DPickCat0);
+    } else if (id == DPickSearch) {
+        // typing always goes to the search box while the picker is open
+    } else if (id == DGifImport) {
+        ImportGif();
+    } else if (id == DEmojiMore) {
         g.tool = Tool::Stamp;
         g.popover = Pop::None;
         OpenEmojiPanel();
-    } else if (id >= DEmoji0) {
-        g.stamp = kStamps[id - DEmoji0];
-        g.tool = Tool::Stamp;
-        g.popover = Pop::None;
     } else if (id >= DWidth0) {
         SetLevel(kWidths[id - DWidth0]);
         g.popover = Pop::None;
+    } else if (id == DPillToggle) {
+        g.textPill = !g.textPill;
+        if (g.editing) g.edit.pill = g.textPill;
     } else if (id == DCustomColor) {
         g.popover = Pop::None;
         Invalidate();
@@ -1076,17 +1503,20 @@ void RunDock(int id) {
         g.popover = Pop::None;
     } else if (id == DStamp) {
         EndText(true);
-        g.tool = Tool::Stamp;
-        g.popover = g.popover == Pop::Emoji ? Pop::None : Pop::Emoji;
-    } else if (id >= DArrow && id <= DText) {
+        if (g.tool != Tool::Sticker) g.tool = Tool::Stamp;
+        if (g.popover == Pop::Emoji) g.popover = Pop::None;
+        else OpenPicker();
+    } else if ((id >= DArrow && id <= DMagnifier) || id == DSelect) {
         EndText(true);
-        const Tool t = static_cast<Tool>(id);
+        const Tool t = id == DSelect ? Tool::Select : static_cast<Tool>(id);
         g.tool = g.tool == t ? Tool::None : t;
         g.popover = Pop::None;
+        if (g.tool != Tool::Select) Deselect();
     } else {
         switch (id) {
         case DColor: g.popover = g.popover == Pop::Color ? Pop::None : Pop::Color; break;
         case DUndo:  Undo(); break;
+        case DRedo:  Redo(); break;
         case DOcr:   ActionOcr(OcrTarget::Editor); return;
         case DPin:   ActionPin(); return;
         case DSave:  ActionSave(); return;
@@ -1126,12 +1556,40 @@ void OnDown(POINT p) {
     if (InDockUi(p)) return;  // gaps and padding inside the dock / popover
     g.popover = Pop::None;
 
+    if (Annotating() && g.tool == Tool::Select) {
+        EndText(true);
+        const int handle = PickedHandleAt(p), keep = g.picked;
+        Deselect();
+        if (handle >= 0) {  // resize the picked layer; the drag is one undo step like a move
+            g.picked = keep;
+            g.handle = handle;
+            SetCapture(g.hwnd);
+            g.drag = Drag::Shift;
+            g.grab = PF(p);
+            g.dragFrom = g.annots;
+        } else if (InsideSel(p)) {
+            const D2D1_POINT_2F f = PF(p);
+            g.picked = Annot_Pick(g.annots, f, 4.0f * SelScale());
+            if (g.picked >= 0) {
+                SetCapture(g.hwnd);
+                g.drag = Drag::Shift;
+                g.grab = f;
+                g.dragFrom = g.annots;
+            }
+        }
+        Invalidate();
+        return;
+    }
     if (Annotating() && g.tool != Tool::None) {
         EndText(true);
         if (g.tool == Tool::Text) {
             if (InsideSel(p)) BeginText(p);
         } else if (g.tool == Tool::Stamp) {
             if (InsideSel(p)) PlaceStamp(p);
+        } else if (g.tool == Tool::Step) {
+            if (InsideSel(p)) PlaceStep(p);
+        } else if (g.tool == Tool::Sticker) {
+            if (InsideSel(p)) PlaceSticker(p);
         } else {
             SetCapture(g.hwnd);
             StartStroke(p);
@@ -1194,6 +1652,23 @@ void OnMove(POINT p) {
     case Drag::Draw:
         ExtendStroke(p);
         break;
+    case Drag::Shift:
+        if (g.picked >= 0 && g.picked < static_cast<int>(g.annots.size())) {
+            // Keep the grab point inside the selection so a layer can never be dragged out of reach.
+            const POINT q{ std::clamp<LONG>(p.x, g.sel.left, g.sel.right - 1), std::clamp<LONG>(p.y, g.sel.top, g.sel.bottom - 1) };
+            const D2D1_POINT_2F f = PF(q);
+            if (g.handle >= 0) {  // handles may sit just outside the selection, so follow the raw point
+                const D2D1_POINT_2F hp = PF(p);
+                if (hp.x != g.grab.x || hp.y != g.grab.y) g.shifted = true;
+                if (g.shifted && g.picked < static_cast<int>(g.dragFrom.size()))
+                    Annot_Resize(g.annots[static_cast<size_t>(g.picked)], g.dragFrom[static_cast<size_t>(g.picked)], g.handle, hp, 5.0f * SelScale());
+            } else if (f.x != g.grab.x || f.y != g.grab.y) {
+                Annot_Offset(g.annots[static_cast<size_t>(g.picked)], f.x - g.grab.x, f.y - g.grab.y);
+                g.grab = f;
+                g.shifted = true;
+            }
+        }
+        break;
     case Drag::None:
         g.dockHover = DockAt(p);
         break;
@@ -1202,6 +1677,15 @@ void OnMove(POINT p) {
 }
 
 void OnUp(POINT p) {
+    if (g.drag == Drag::Shift) {  // before ReleaseCapture, whose WM_CAPTURECHANGED would end the drag early
+        OnMove(p);
+        if (g.shifted) PushHistory(std::move(g.dragFrom));  // one undo step per drag
+        g.dragFrom.clear();
+        g.dragFrom.shrink_to_fit();
+        g.shifted = false;
+        g.handle = -1;
+        g.drag = Drag::None;
+    }
     if (GetCapture() == g.hwnd) ReleaseCapture();
     if (g.drag == Drag::Draw) {
         ExtendStroke(p);
@@ -1238,12 +1722,22 @@ void Nudge(int dx, int dy, bool resize) {
 
 LPCWSTR CursorFor(POINT p) {
     if (g.mode == OverlayMode::ColorPicker) return IDC_CROSS;
-    if (g.drag == Drag::Move) return IDC_SIZEALL;
+    if (Annotating() && g.tool == Tool::Select && g.drag != Drag::Draw) {  // resize handles of the picked layer
+        const int h = g.drag == Drag::Shift ? g.handle : (g.drag == Drag::None ? PickedHandleAt(p) : -1);
+        if (h >= 0) {
+            if (g.annots[static_cast<size_t>(g.picked)].tool == Tool::Arrow) return IDC_SIZEALL;
+            return (h % 2 == 0) ? IDC_SIZENWSE : IDC_SIZENESW;
+        }
+    }
+    if (g.drag == Drag::Move || g.drag == Drag::Shift) return IDC_SIZEALL;
     if (g.drag == Drag::Create || g.drag == Drag::Draw) return IDC_CROSS;
     if (DockAt(p)) return IDC_HAND;
     if (InDockUi(p)) return IDC_ARROW;
+    if (Annotating() && g.tool == Tool::Select)
+        return InsideSel(p) && Annot_Pick(g.annots, PF(p), 4.0f * SelScale()) >= 0 ? IDC_SIZEALL : IDC_ARROW;
     if (Annotating() && g.tool == Tool::Text) return InsideSel(p) ? IDC_IBEAM : IDC_ARROW;
-    if (Annotating() && g.tool == Tool::Stamp) return InsideSel(p) ? IDC_HAND : IDC_ARROW;
+    if (Annotating() && (g.tool == Tool::Stamp || g.tool == Tool::Step || g.tool == Tool::Sticker))
+        return InsideSel(p) ? IDC_HAND : IDC_ARROW;
     if (Annotating() && g.tool != Tool::None) return IDC_CROSS;
     const int m = g.drag == Drag::Resize ? g.handleMask : HandleAt(p);
     if ((m & (HL | HT)) == (HL | HT) || (m & (HR | HB)) == (HR | HB)) return IDC_SIZENWSE;
@@ -1270,11 +1764,32 @@ void OnKey(WPARAM vk) {
         else return;
     }
 
+    if (g.popover == Pop::Emoji) {
+        if (vk == VK_ESCAPE) {
+            if (!g.pickQuery.empty()) {
+                g.pickQuery.clear();
+                PickRefresh();
+            } else {
+                g.popover = Pop::None;
+            }
+            Invalidate();
+            return;
+        }
+        if (vk == VK_RETURN) {
+            if (!g.pickItems.empty()) RunDock(DPickItem0);
+            return;
+        }
+        if (!ctrl) return;  // letters go to the search box (WM_CHAR)
+    }
+
     const int step = shift && !ctrl ? 10 : 1;
     switch (vk) {
     case VK_ESCAPE:
         if (g.popover != Pop::None) {
             g.popover = Pop::None;
+            Invalidate();
+        } else if (g.picked >= 0) {
+            Deselect();
             Invalidate();
         } else {
             Overlay_Close();
@@ -1289,7 +1804,16 @@ void OnKey(WPARAM vk) {
     case 'S': if (ctrl) ActionSave(); break;
     case 'P': if (ctrl) ActionPin(); break;
     case 'T': if (ctrl && Annotating()) ActionOcr(OcrTarget::Editor); break;
-    case 'Z': if (ctrl) Undo(); break;
+    case 'Z':
+        if (ctrl && (GetKeyState(VK_SHIFT) & 0x8000)) Redo();
+        else if (ctrl) Undo();
+        break;
+    case 'Y': if (ctrl) Redo(); break;
+    case VK_DELETE:
+    case VK_BACK:
+        if (g.drag == Drag::None) DeletePicked();
+        break;
+    case 'V': if (ctrl && Annotating()) PasteGif(); break;
     case 'A':
         if (ctrl && g.mode != OverlayMode::ColorPicker) {
             g.sel = RECT{ 0, 0, g.vw, g.vh };
@@ -1326,6 +1850,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_RBUTTONUP:
         if (g.editing) EndText(false);
         else if (g.popover != Pop::None) g.popover = Pop::None;
+        else if (g.picked >= 0) Deselect();
         else if (g.tool != Tool::None) g.tool = Tool::None;
         else {
             Overlay_Close();
@@ -1335,6 +1860,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_MOUSEWHEEL: {
         if (!Annotating()) return 0;
+        if (g.popover == Pop::Emoji && InRectF(g.popRect, g.mouse)) {
+            g.pickScroll -= static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA * 96.0f * SelScale();
+            g.pickCatPinned = false;
+            Invalidate();
+            return 0;
+        }
         g.wheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
         const int notches = g.wheelAcc / WHEEL_DELTA;
         if (notches != 0) {
@@ -1346,6 +1877,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED:
         if (g.drag != Drag::None && reinterpret_cast<HWND>(lParam) != hwnd) {
             if (g.drag == Drag::Draw) FinishStroke();
+            if (g.drag == Drag::Shift && g.shifted) PushHistory(std::move(g.dragFrom));
+            g.shifted = false;
+            g.handle = -1;
+            g.dragFrom.clear();
             g.drag = Drag::None;
             Invalidate();
         }
@@ -1357,11 +1892,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_CHAR:
         if (g.editing) TypeChar(static_cast<wchar_t>(wParam));
-        else if (Annotating() && g.tool == Tool::Stamp) TypeStampChar(static_cast<wchar_t>(wParam));
+        else if (g.popover == Pop::Emoji && PickType(static_cast<wchar_t>(wParam))) {}
+        else if (Annotating() && (g.tool == Tool::Stamp || g.popover == Pop::Emoji)) TypeStampChar(static_cast<wchar_t>(wParam));
         return 0;
 
+    case WM_DROPFILES: {  // .gif files dropped on the overlay become stickers (placed at the drop point)
+        HDROP drop = reinterpret_cast<HDROP>(wParam);
+        POINT pt{};
+        DragQueryPoint(drop, &pt);
+        const int added = Annotating() ? Gif_AddFromDrop(drop) : 0;
+        DragFinish(drop);
+        if (added) {
+            SelectGif(0);
+            if (InsideSel(pt)) PlaceSticker(pt);
+        }
+        return 0;
+    }
+
     case WM_TIMER:
-        if (wParam == kTimerCaret && g.editing) {
+        if (wParam == kTimerCaret && (g.editing || g.popover == Pop::Emoji)) {
             g.caretOn = !g.caretOn;
             Invalidate();
         }
@@ -1399,7 +1948,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY: {
         KillTimer(hwnd, kTimerCaret);
         DiscardDevice();
-        g.fPill.Reset(); g.fHex.Reset(); g.fDock.Reset(); g.fHint.Reset(); g.fEmoji.Reset();
+        g.fPill.Reset(); g.fHex.Reset(); g.fDock.Reset(); g.fHint.Reset(); g.fEmoji.Reset(); g.fField.Reset();
         g.fontScale = 0.0f;
         if (g.dib) DeleteObject(g.dib);
         g.dib = nullptr;
@@ -1408,12 +1957,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g.dock.shrink_to_fit();
         g.annots.clear();
         g.annots.shrink_to_fit();
+        g.undo.clear();
+        g.undo.shrink_to_fit();
+        g.redo.clear();
+        g.redo.shrink_to_fit();
+        Deselect();
         g.cur = Annot{};
         g.edit = Annot{};
         g.editing = false;
         g.popover = Pop::None;
         g.pendingHigh = 0;
         g.tool = Tool::None;
+        g.sticker.reset();
+        g.pickItems.clear();
+        g.pickItems.shrink_to_fit();
+        g.pickQuery.clear();
+        g.pickSections.clear();
+        g.pickSections.shrink_to_fit();
+        Emoji_Unload();
+        Gif_ReleaseFrames();
         g.hwnd = nullptr;
         PostMessageW(App_Host(), WM_APP_OVERLAY_DONE, 0, 0);
         return 0;
@@ -1453,6 +2015,9 @@ bool Overlay_Open(OverlayMode mode) {
     g.pendingHigh = 0;
     g.wheelAcc = 0;
     g.annots.clear();
+    g.undo.clear();
+    g.redo.clear();
+    Deselect();
     POINT cur;
     GetCursorPos(&cur);
     g.mouse = POINT{ cur.x - g.vx, cur.y - g.vy };
@@ -1465,6 +2030,7 @@ bool Overlay_Open(OverlayMode mode) {
         g.bits = nullptr;
         return false;
     }
+    DragAcceptFiles(g.hwnd, TRUE);
     // Windows may have moved/resized the popup for DPI reasons during creation; pin it back to the virtual screen.
     SetWindowPos(g.hwnd, HWND_TOPMOST, g.vx, g.vy, g.vw, g.vh, SWP_NOACTIVATE);
     if (!App_Headless()) ShowWindow(g.hwnd, SW_SHOW);
@@ -1495,7 +2061,7 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
     const Lang savedLang = g_lang.load();
     struct ModeDef { OverlayMode mode; const wchar_t* name; std::vector<int> dock; };
     const ModeDef modes[] = {
-        { OverlayMode::Capture, L"capture", { DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp, DColor, DUndo, DOcr, DPin, DSave, DCopy } },
+        { OverlayMode::Capture, L"capture", { DSelect, DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp, DStep, DSpotlight, DMagnifier, DColor, DUndo, DRedo, DOcr, DPin, DSave, DCopy } },
         { OverlayMode::ColorPicker, L"color-picker", {} },
         { OverlayMode::Video, L"video", { DCancel, DRecord } },
         { OverlayMode::OcrQuick, L"ocr", {} },
@@ -1526,25 +2092,69 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
                 g.annots.push_back(a);
                 a.tool = Tool::Rect;
                 g.annots.push_back(a);
+                const D2D1_POINT_2F mid = D2D1::Point2F(static_cast<float>(c.x), static_cast<float>(c.y));
                 a.tool = Tool::Stamp;
-                a.pts.resize(1);
-                a.text = kStamps[0];
+                a.pts = { mid };
+                a.text = L"\U0001F525";
+                g.annots.push_back(a);
+                a.tool = Tool::Step;
+                a.text = L"1";
+                a.pts = { D2D1::Point2F(mid.x - 120.0f, mid.y) };
+                g.annots.push_back(a);
+                a.tool = Tool::Spotlight;
+                a.pts = { D2D1::Point2F(mid.x - 60.0f, mid.y - 60.0f), D2D1::Point2F(mid.x + 60.0f, mid.y + 60.0f) };
+                g.annots.push_back(a);
+                a.tool = Tool::Magnifier;
+                a.pts = { D2D1::Point2F(mid.x + 150.0f, mid.y), D2D1::Point2F(mid.x + 200.0f, mid.y) };
+                g.annots.push_back(a);
+                a.tool = Tool::Text;
+                a.pill = true;
+                a.text = L"Owlshot \u0130\u011F";
+                a.pts = { D2D1::Point2F(mid.x - 200.0f, mid.y + 100.0f) };
+                g.annots.push_back(a);
+                a = Annot{};
+                a.tool = Tool::Sticker;
+                a.width = 4.0f;
+                a.pts = { D2D1::Point2F(mid.x, mid.y - 100.0f) };
+                auto sticker = std::make_shared<Image>();
+                sticker->w = sticker->h = 16;
+                sticker->px.assign(256, 0xFF2ED573u);
+                a.image = sticker;
                 g.annots.push_back(a);
             }
-            // Capture: paint with each popover open (color palette + custom, emoji) and finally with none.
-            std::vector<std::pair<Pop, std::vector<int>>> passes;
+            // Capture: paint with each popover open (color palette + custom; emoji picker at the top, jumped to a middle
+            // and the last section, search hits, no results) and finally with none.
+            struct Pass { Pop pop; int cat; const wchar_t* query; std::vector<int> ids; };
+            std::vector<Pass> passes;
             if (m.mode == OverlayMode::Capture) {
-                std::vector<int> colorIds{ DCustomColor, DWidth0, DWidth0 + 3 };
+                std::vector<int> colorIds{ DCustomColor, DPillToggle, DWidth0, DWidth0 + 3 };
                 for (int i = 0; i < kPaletteCount; ++i) colorIds.push_back(DSwatch0 + i);
-                std::vector<int> emojiIds{ DEmojiMore };
-                for (int i = 0; i < kStampCount; ++i) emojiIds.push_back(DEmoji0 + i);
-                passes.emplace_back(Pop::Color, std::move(colorIds));
-                passes.emplace_back(Pop::Emoji, std::move(emojiIds));
+                std::vector<int> emojiIds{ DPickSearch, DEmojiMore, DGifImport, DPickItem0 };
+                for (int i = 0; i <= static_cast<int>(Emoji_Categories().size()); ++i) emojiIds.push_back(DPickCat0 + i);
+                passes.push_back({ Pop::Color, 0, L"", std::move(colorIds) });
+                passes.push_back({ Pop::Emoji, 0, L"", emojiIds });
+                passes.push_back({ Pop::Emoji, 3, L"", { DPickCat0 + 3 } });
+                passes.push_back({ Pop::Emoji, 8, L"", { DPickCat0 + 8, DGifImport } });
+                passes.push_back({ Pop::Emoji, 0, lang == Lang::TR ? L"kalp" : L"heart", { DPickItem0 } });
+                passes.push_back({ Pop::Emoji, 0, L"zzzqqq", { DPickSearch } });
             }
-            passes.emplace_back(Pop::None, m.dock);
-            for (auto& [pop, ids] : passes) {
+            passes.push_back({ Pop::None, 0, L"", m.dock });
+            for (auto& [pop, cat, query, ids] : passes) {
+                if (pop == Pop::Emoji) {
+                    OpenPicker();
+                    g.pickQuery = query;
+                    PickRefresh();
+                    if (cat > 0) PickJump(cat);
+                }
                 g.popover = pop;
                 Paint();
+                if (pop == Pop::Emoji && !*query) {
+                    // A browsed (not searched) picker shows a full viewport of emoji, and a category tab lands on its section.
+                    int shown = 0;
+                    for (auto& d : g.dock) shown += d.second >= DPickItem0 ? 1 : 0;
+                    if (shown < kPickCols * (kPickRows - 2)) fail(ctx, L"emoji grid not filled");
+                    if (g.pickCat != cat) fail(ctx, L"category tab did not jump to its section");
+                }
                 if (!g.rt || !g.shot) fail(ctx, L"render target / frozen bitmap not created");
                 for (int id : ids) {
                     bool found = false;
@@ -1579,14 +2189,302 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
                 overflow = 0;
             }
             Overlay_Close();
-            if (g.hwnd || g.dib || g.bits || g.rt || g.shot || g.brush || g.fDock || !g.annots.empty())
+            if (g.hwnd || g.dib || g.bits || g.rt || g.shot || g.brush || g.fDock || !g.annots.empty() || !Emoji_Categories().empty() ||
+                !g.pickItems.empty() || !g.pickSections.empty())
                 fail(ctx, L"resources not released on close");
         }
     }
     gfx::SetTextAudit(nullptr, nullptr);
+
+    // New tools one by one on a clean capture: each must change the export, Undo must restore it exactly.
+    // Then the Emoji picker's memory: overlay idle → picker open (full catalog scroll / category jumps / searches) → closed.
+    if (Overlay_Open(OverlayMode::Capture)) {
+        ++runs;
+        const POINT c{ GetSystemMetrics(SM_CXSCREEN) / 2 - g.vx, GetSystemMetrics(SM_CYSCREEN) / 2 - g.vy };
+        g.mouse = c;
+        g.hasSel = true;
+        g.sel = RECT{ c.x - 240, c.y - 160, c.x + 240, c.y + 160 };
+        Paint();
+        const D2D1_POINT_2F mid = D2D1::Point2F(static_cast<float>(c.x), static_cast<float>(c.y));
+        const Image blank = ComposeSelection();
+        auto sticker = std::make_shared<Image>();
+        sticker->w = sticker->h = 16;
+        sticker->px.assign(256, 0xFF2ED573u);
+        struct ToolCase { const wchar_t* name; Annot a; };
+        std::vector<ToolCase> cases;
+        auto make = [&](Tool t, std::vector<D2D1_POINT_2F> pts, const wchar_t* text) {
+            Annot a;
+            a.tool = t;
+            a.color = 0xFF4757;
+            a.width = 4.0f;
+            a.pts = std::move(pts);
+            a.text = text;
+            return a;
+        };
+        cases.push_back({ L"step badge", make(Tool::Step, { mid }, L"1") });
+        cases.push_back({ L"spotlight", make(Tool::Spotlight, { D2D1::Point2F(mid.x - 60, mid.y - 40), D2D1::Point2F(mid.x + 60, mid.y + 40) }, L"") });
+        cases.push_back({ L"magnifier 2x", make(Tool::Magnifier, { mid, D2D1::Point2F(mid.x + 50, mid.y) }, L"") });
+        cases.push_back({ L"magnifier 3x", make(Tool::Magnifier, { mid, D2D1::Point2F(mid.x + 50, mid.y) }, L"") });
+        cases.back().a.zoom = 3.0f;
+        cases.push_back({ L"text pill", make(Tool::Text, { D2D1::Point2F(mid.x - 100, mid.y) }, L"Pill \u0130\u011F") });
+        cases.back().a.pill = true;
+        cases.push_back({ L"GIF sticker", make(Tool::Sticker, { mid }, L"") });
+        cases.back().a.image = sticker;
+        int toolOk = 0;
+        Image plainText;
+        for (ToolCase& tc : cases) {
+            const std::wstring ctx = std::wstring(L"tool/") + tc.name;
+            AddAnnot(Annot(tc.a));
+            Paint();
+            const Image with = ComposeSelection();
+            if (with.Empty() || with.px == blank.px) {
+                fail(ctx, L"did not render into the export");
+            } else {
+                ++toolOk;
+            }
+            Undo();
+            Paint();
+            if (!g.annots.empty() || ComposeSelection().px != blank.px) fail(ctx, L"undo did not restore the export");
+            Redo();
+            Paint();
+            if (g.annots.size() != 1 || !g.redo.empty() || ComposeSelection().px != with.px) fail(ctx, L"redo did not bring the layer back");
+            Undo();
+            if (tc.a.tool == Tool::Text) {   // the pill must differ from the same text without background
+                Annot noPill = tc.a;
+                noPill.pill = false;
+                AddAnnot(std::move(noPill));
+                plainText = ComposeSelection();
+                Undo();
+                if (plainText.px == with.px) fail(ctx, L"pill background not drawn");
+            }
+        }
+        // Several new layers together, then undo all the way back.
+        for (ToolCase& tc : cases) AddAnnot(Annot(tc.a));
+        Paint();
+        const Image all = ComposeSelection();
+        for (size_t i = 0; i < cases.size(); ++i) Undo();
+        if (!g.annots.empty() || ComposeSelection().px != blank.px) fail(L"tool/all", L"undo stack did not unwind");
+        for (size_t i = 0; i < cases.size(); ++i) Redo();
+        if (g.annots.size() != cases.size() || ComposeSelection().px != all.px) fail(L"tool/all", L"redo stack did not rewind");
+        for (int i = 0; i < 2; ++i) Undo();
+        AddAnnot(Annot(cases[0].a));   // a new layer ends the redo history
+        Redo();
+        if (!g.redo.empty() || g.annots.size() != cases.size() - 1) fail(L"tool/all", L"new layer did not clear redo");
+        g.annots.clear();
+        g.undo.clear();
+        g.redo.clear();
+        wchar_t buf[200];
+
+        // Select / Move tool on an emoji stamp: click picks it, drag moves it, Delete removes it, each one undo step.
+        {
+            const bool selOkBefore = ok;
+            const wchar_t* sctx = L"tool/select";
+            AddAnnot(make(Tool::Stamp, { mid }, L"\U0001F525"));
+            g.tool = Tool::Select;
+            Paint();
+            const Image placed = ComposeSelection();
+            const POINT at{ c.x, c.y }, to{ c.x + 60, c.y + 40 };
+            const D2D1_POINT_2F moved = D2D1::Point2F(mid.x + 60.0f, mid.y + 40.0f);
+            auto same = [](D2D1_POINT_2F a, D2D1_POINT_2F b) { return std::fabs(a.x - b.x) < 0.01f && std::fabs(a.y - b.y) < 0.01f; };
+            OnDown(at);
+            if (g.picked != 0 || g.drag != Drag::Shift) fail(sctx, L"click did not select the stamp");
+            Paint();  // selection box drawn
+            OnMove(POINT{ c.x + 30, c.y + 20 });
+            OnMove(to);
+            OnUp(to);
+            Paint();
+            const Image shifted = ComposeSelection();
+            if (g.annots.size() != 1 || !same(g.annots[0].pts[0], moved)) fail(sctx, L"drag did not move the stamp");
+            if (g.picked != 0) fail(sctx, L"stamp not still selected after the drag");
+            if (g.undo.size() != 2 || shifted.px == placed.px) fail(sctx, L"move not recorded as one undo step / export unchanged");
+            Undo();
+            if (g.annots.size() != 1 || !same(g.annots[0].pts[0], mid) || ComposeSelection().px != placed.px) fail(sctx, L"undo did not restore the position");
+            Redo();
+            if (g.annots.size() != 1 || !same(g.annots[0].pts[0], moved) || ComposeSelection().px != shifted.px) fail(sctx, L"redo did not move it again");
+            OnDown(POINT{ g.sel.left + 4, g.sel.top + 4 });  // empty space deselects, overlay stays open
+            OnUp(POINT{ g.sel.left + 4, g.sel.top + 4 });
+            if (g.picked != -1 || !g.hwnd) fail(sctx, L"click on empty space did not deselect");
+            OnDown(to);
+            OnUp(to);
+            if (g.picked != 0 || g.undo.size() != 2) fail(sctx, L"click without drag added history / did not select");
+            OnKey(VK_ESCAPE);
+            if (g.picked != -1 || !g.hwnd) fail(sctx, L"Esc did not just deselect");
+            OnDown(to);
+            OnUp(to);
+            OnKey(VK_DELETE);
+            Paint();
+            if (!g.annots.empty() || g.picked != -1 || ComposeSelection().px != blank.px) fail(sctx, L"Delete did not remove the stamp");
+            Undo();
+            if (g.annots.size() != 1 || !same(g.annots[0].pts[0], moved) || ComposeSelection().px != shifted.px) fail(sctx, L"undo did not bring the deleted stamp back");
+            Redo();
+            if (!g.annots.empty()) fail(sctx, L"redo did not delete it again");
+            Undo();
+            OnDown(to);
+            OnUp(to);
+            OnKey(VK_BACK);
+            if (!g.annots.empty()) fail(sctx, L"Backspace did not delete");
+            for (int i = 0; i < 3; ++i) Undo();
+            if (!g.annots.empty() || !g.undo.empty() || ComposeSelection().px != blank.px) fail(sctx, L"undo stack did not unwind to blank");
+            g.tool = Tool::None;
+            g.redo.clear();
+            swprintf_s(buf, L"  %s select tool: click selects stamp, drag moves it, Esc / empty click deselect, Delete + Backspace remove, undo / redo each step\n",
+                       ok && selOkBefore ? L"ok  " : L"FAIL");
+            log += buf;
+        }
+
+        // Select tool resize handles: emoji corner scales uniformly with the opposite corner anchored, a rectangle
+        // corner stretches it, an arrow endpoint moves; each drag is one undo step that undo / redo restore exactly.
+        {
+            const bool resOkBefore = ok;
+            const wchar_t* rctx = L"tool/resize";
+            const float pad = 5.0f * SelScale();
+            auto approx = [](float a, float b) { return std::fabs(a - b) <= 1.0f; };
+            auto pt = [](D2D1_POINT_2F f) { return POINT{ std::lround(f.x), std::lround(f.y) }; };
+            auto resetAll = [&]() {
+                Deselect();
+                g.annots.clear();
+                g.undo.clear();
+                g.redo.clear();
+            };
+            g.tool = Tool::Select;
+
+            // Emoji: drag the bottom-right handle out by 40 px.
+            AddAnnot(make(Tool::Stamp, { mid }, L"\U0001F525"));
+            OnDown(c);
+            OnUp(c);
+            if (g.picked != 0) fail(rctx, L"click did not select the stamp");
+            Paint();
+            const Image smallImg = ComposeSelection();
+            const D2D1_RECT_F b0 = Annot_Bounds(g.annots[0]);
+            const POINT h2 = pt(Annot_Handles(g.annots[0], pad)[2]);
+            OnDown(h2);
+            if (g.drag != Drag::Shift || g.handle != 2) fail(rctx, L"click on the corner handle did not start a resize");
+            OnMove(POINT{ h2.x + 20, h2.y + 20 });
+            OnMove(POINT{ h2.x + 40, h2.y + 40 });
+            OnUp(POINT{ h2.x + 40, h2.y + 40 });
+            Paint();
+            const Image bigImg = ComposeSelection();
+            const float bigWidth = g.annots.empty() ? 0.0f : g.annots[0].width;
+            const D2D1_RECT_F b1 = g.annots.empty() ? D2D1_RECT_F{} : Annot_Bounds(g.annots[0]);
+            if (bigWidth <= 4.0f || b1.right - b1.left <= b0.right - b0.left + 20.0f) fail(rctx, L"handle drag did not enlarge the emoji");
+            if (!approx(b1.left, b0.left) || !approx(b1.top, b0.top)) fail(rctx, L"opposite (top-left) corner did not stay anchored");
+            if (g.undo.size() != 2 || bigImg.px == smallImg.px || g.picked != 0) fail(rctx, L"resize not one undo step / export unchanged / deselected");
+            Undo();
+            if (g.annots.size() != 1 || g.annots[0].width != 4.0f || ComposeSelection().px != smallImg.px) fail(rctx, L"undo did not restore the emoji size");
+            Redo();
+            if (g.annots.size() != 1 || g.annots[0].width != bigWidth || ComposeSelection().px != bigImg.px) fail(rctx, L"redo did not resize it again");
+            resetAll();
+
+            // Rectangle: drag the top-left handle 30 / 20 px outwards, bottom-right stays put.
+            AddAnnot(make(Tool::Rect, { gfx::P(mid.x - 60.0f, mid.y - 40.0f), gfx::P(mid.x + 60.0f, mid.y + 40.0f) }, L""));
+            OnDown(POINT{ c.x + 60, c.y });  // on the outline
+            OnUp(POINT{ c.x + 60, c.y });
+            if (g.picked != 0) fail(rctx, L"click on the outline did not select the rectangle");
+            const POINT h0 = pt(Annot_Handles(g.annots[0], pad)[0]);
+            OnDown(h0);
+            OnMove(POINT{ h0.x - 30, h0.y - 20 });
+            OnUp(POINT{ h0.x - 30, h0.y - 20 });
+            {
+                const Annot& r = g.annots[0];
+                const float l = std::min(r.pts[0].x, r.pts[1].x), t = std::min(r.pts[0].y, r.pts[1].y);
+                const float rr = std::max(r.pts[0].x, r.pts[1].x), bb = std::max(r.pts[0].y, r.pts[1].y);
+                if (!approx(l, mid.x - 90.0f) || !approx(t, mid.y - 60.0f) || !approx(rr, mid.x + 60.0f) || !approx(bb, mid.y + 40.0f))
+                    fail(rctx, L"rectangle corner drag did not resize with the opposite corner anchored");
+            }
+            Undo();
+            if (g.annots.size() != 1 || !approx(g.annots[0].pts[0].x, mid.x - 60.0f) || !approx(g.annots[0].pts[1].y, mid.y + 40.0f))
+                fail(rctx, L"undo did not restore the rectangle");
+            resetAll();
+
+            // Arrow: drag the end point; the start stays.
+            AddAnnot(make(Tool::Arrow, { gfx::P(mid.x - 80.0f, mid.y), gfx::P(mid.x + 80.0f, mid.y) }, L""));
+            OnDown(c);
+            OnUp(c);
+            if (g.picked != 0) fail(rctx, L"click did not select the arrow");
+            const POINT endH = pt(Annot_Handles(g.annots[0], pad)[1]);
+            OnDown(endH);
+            OnMove(POINT{ endH.x - 20, endH.y + 50 });
+            OnUp(POINT{ endH.x - 20, endH.y + 50 });
+            if (g.annots[0].pts.size() != 2 || !approx(g.annots[0].pts[0].x, mid.x - 80.0f) || !approx(g.annots[0].pts[1].x, mid.x + 60.0f) ||
+                !approx(g.annots[0].pts[1].y, mid.y + 50.0f))
+                fail(rctx, L"arrow end handle did not change length / angle");
+            Undo();
+            if (!approx(g.annots[0].pts[1].x, mid.x + 80.0f) || !approx(g.annots[0].pts[1].y, mid.y)) fail(rctx, L"undo did not restore the arrow");
+            resetAll();
+            g.tool = Tool::None;
+            swprintf_s(buf, L"  %s select resize: emoji corner scales (opposite corner anchored), rectangle corner, arrow endpoint, one undo / redo step each\n",
+                       ok && resOkBefore ? L"ok  " : L"FAIL");
+            log += buf;
+        }
+
+        swprintf_s(buf, L"  %s new tools: %d/%zu render into the export, undo / redo restore it exactly, new layer clears redo\n", toolOk == static_cast<int>(cases.size()) ? L"ok  " : L"FAIL",
+                   toolOk, cases.size());
+        log += buf;
+
+        auto priv = []() {
+            PROCESS_MEMORY_COUNTERS_EX pmc{};
+            pmc.cb = sizeof(pmc);
+            GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+            return static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
+        };
+        Emoji_Unload();
+        Paint();
+        App_TrimMemory();
+        const double idle = priv();
+        double peak = idle;
+        OpenPicker();
+        Paint();
+        const double first = priv();
+        const wchar_t* queries[] = { L"", L"kalp", L"heart", L"zzzqqq" };
+        for (int round = 0; round < 3; ++round) {
+            OpenPicker();
+            // Scroll through the whole catalog (every glyph rasterized once), then jump to each category tab.
+            const float s = SelScale(), total = PickSectionTop(g.pickSections.size(), s);
+            for (float y = 0.0f; y < total; y += 32.0f * s * kPickRows) {
+                g.pickScroll = y;
+                g.pickCatPinned = false;
+                Paint();
+                peak = std::max(peak, priv());
+            }
+            for (int cat = 0; cat <= static_cast<int>(Emoji_Categories().size()); ++cat) {
+                PickJump(cat);
+                Paint();
+                peak = std::max(peak, priv());
+            }
+            for (const wchar_t* q : queries) {
+                g.pickQuery = q;
+                PickRefresh();
+                Paint();
+                peak = std::max(peak, priv());
+            }
+            ClosePicker();
+            Paint();
+        }
+        // The CPU rasterizer frees its glyph caches shortly after the last frame that used them.
+        const ULONGLONG t0 = GetTickCount64();
+        App_TrimMemory();
+        double closed = priv();
+        while (closed - idle >= 2.0 && GetTickCount64() - t0 < 4000) {
+            Sleep(50);
+            App_TrimMemory();
+            closed = priv();
+        }
+        const ULONGLONG settle = GetTickCount64() - t0;
+        if (!g.pickItems.empty() || g.popover != Pop::None) fail(L"picker", L"grid not released on close");
+        Overlay_Close();
+        if (!Emoji_Categories().empty() || g.rt || g.hwnd) fail(L"picker", L"catalog / overlay not released");
+        swprintf_s(buf, L"  %s Emoji picker RAM (catalog scroll) (private): overlay idle %.1f MB, first open %.1f MB (%+.1f), peak %.1f MB (%+.1f), "
+                        L"closed %.1f MB (%+.1f) after %llu ms, 3 open/close rounds\n",
+                   closed - idle < 2.0 ? L"ok  " : L"FAIL", idle, first, first - idle, peak, peak - idle, closed, closed - idle, settle);
+        log += buf;
+        if (closed - idle >= 2.0) ok = false;
+    } else {
+        fail(L"tools", L"could not open the capture overlay");
+    }
+
     g_lang.store(savedLang);
-    wchar_t line[128];
-    swprintf_s(line, L"  %s overlay: %d opens (capture dock + color/emoji popovers, color picker, video dock, OCR; EN+TR), all released\n",
+    wchar_t line[256];
+    swprintf_s(line, L"  %s overlay: %d opens (capture dock + all tools, color + Emoji pickers, color picker, video dock, OCR; EN+TR), all released\n",
                ok ? L"ok  " : L"FAIL", runs);
     log += line;
     return ok;

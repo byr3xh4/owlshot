@@ -37,6 +37,20 @@ struct Pen {
         s->Close();
         rt->DrawGeometry(g.Get(), br, sw, gfx::IconStroke());
     }
+    // Solid shape: filled interior plus a thin outline so the tip/corners stay crisp at every DPI.
+    void fillPoly(std::initializer_list<D2D1_POINT_2F> pts) const {
+        ComPtr<ID2D1PathGeometry> g;
+        if (FAILED(gfx::D2D()->CreatePathGeometry(&g))) return;
+        ComPtr<ID2D1GeometrySink> s;
+        if (FAILED(g->Open(&s))) return;
+        auto it = pts.begin();
+        s->BeginFigure(p(it->x, it->y), D2D1_FIGURE_BEGIN_FILLED);
+        for (++it; it != pts.end(); ++it) s->AddLine(p(it->x, it->y));
+        s->EndFigure(D2D1_FIGURE_END_CLOSED);
+        s->Close();
+        rt->FillGeometry(g.Get(), br);
+        rt->DrawGeometry(g.Get(), br, sw * 0.5f, gfx::IconStroke());
+    }
     void arc(float x1, float y1, float x2, float y2, float r, D2D1_SWEEP_DIRECTION dir) const {
         ComPtr<ID2D1PathGeometry> g;
         if (FAILED(gfx::D2D()->CreatePathGeometry(&g))) return;
@@ -195,11 +209,40 @@ void DrawIcon(ID2D1RenderTarget* rt, Icon icon, const D2D1_RECT_F& box, ID2D1Bru
         d.fillRect(13.8f, 8.6f, 15.6f, 10.4f);
         d.arc(8.0f, 13.8f, 16.0f, 13.8f, 4.6f, CCW);
         break;
+    case Icon::Step:
+        d.circle(12.0f, 12.0f, 9.0f);
+        d.line(10.2f, 9.2f, 12.6f, 7.6f);
+        d.line(12.6f, 7.6f, 12.6f, 16.6f);
+        d.line(10.2f, 16.6f, 15.0f, 16.6f);
+        break;
+    case Icon::Spotlight:
+        d.rect(3.0f, 4.5f, 21.0f, 19.5f, 2.0f);
+        d.circle(12.0f, 12.0f, 4.2f);
+        d.fillRect(4.6f, 6.1f, 6.6f, 8.1f);
+        d.fillRect(17.4f, 15.9f, 19.4f, 17.9f);
+        break;
+    case Icon::Magnifier:
+        d.circle(10.5f, 10.5f, 6.5f);
+        d.line(15.3f, 15.3f, 20.0f, 20.0f);
+        d.line(7.8f, 10.5f, 13.2f, 10.5f);
+        d.line(10.5f, 7.8f, 10.5f, 13.2f);
+        break;
     case Icon::Undo:
         d.poly({ V(8.5f, 4.5f), V(4.5f, 8.5f), V(8.5f, 12.5f) }, false);
         d.line(4.5f, 8.5f, 14.0f, 8.5f);
         d.arc(14.0f, 8.5f, 14.0f, 19.5f, 5.5f, CW);
         d.line(14.0f, 19.5f, 8.5f, 19.5f);
+        break;
+    case Icon::Cursor:   // classic filled mouse pointer (Select / Move tool), like SF Symbol `cursorarrow`
+        // tip top-left (~22%), vertical left edge, angled right edge, notch, short thick tail
+        d.fillPoly({ V(5.5f, 2.5f), V(5.5f, 19.0f), V(9.6f, 15.2f), V(12.2f, 21.2f), V(15.2f, 19.9f),
+                     V(12.6f, 14.0f), V(18.2f, 14.0f) });
+        break;
+    case Icon::Redo:     // mirror of Undo
+        d.poly({ V(15.5f, 4.5f), V(19.5f, 8.5f), V(15.5f, 12.5f) }, false);
+        d.line(19.5f, 8.5f, 10.0f, 8.5f);
+        d.arc(10.0f, 8.5f, 10.0f, 19.5f, 5.5f, CCW);
+        d.line(10.0f, 19.5f, 15.5f, 19.5f);
         break;
     case Icon::Ocr:      // scan brackets around three text lines
     case Icon::OcrEdit:  // scan brackets around a "T" glyph

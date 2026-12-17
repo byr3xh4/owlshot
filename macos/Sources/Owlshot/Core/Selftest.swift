@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import UniformTypeIdentifiers
 import AVFoundation
 import Carbon.HIToolbox
 import ScreenCaptureKit
@@ -186,6 +188,38 @@ enum SelfTest {
     // MARK: Overlay
 
     private static func overlay(_ r: Report) {
+        // Shared emoji catalog (bundled from monorepo shared/) + GIF stickers.
+        EmojiCatalog.unload()
+        let loaded = EmojiCatalog.load()
+        let complete = EmojiCatalog.categories.allSatisfy { cat in
+            !cat.items.isEmpty && !cat.tr.isEmpty && cat.items.allSatisfy { !$0.glyph.isEmpty && !$0.en.isEmpty && !$0.tr.isEmpty }
+        }
+        r.check("overlay", "shared emoji catalog", loaded && EmojiCatalog.categories.count == 8 && EmojiCatalog.count >= 1000 && complete && EmojiCatalog.recent.count >= 10,
+                "\(EmojiCatalog.categories.count) categories, \(EmojiCatalog.count) emoji, EN+TR keywords")
+        Strings.lang = .tr
+        let trHits = EmojiCatalog.search("KALP")
+        Strings.lang = .en
+        let enHits = EmojiCatalog.search("thumbs")
+        r.check("overlay", "emoji search", trHits.contains("❤️") && enHits.first == "👍" && EmojiCatalog.search("zzzqqq").isEmpty,
+                "TR \(trHits.count), EN \(enHits.count)")
+        let gifURL = tempDirectory().appendingPathComponent("sticker.gif")
+        var gifOK = false
+        if let frame = makeImage(width: 40, height: 20, draw: { ctx in
+            ctx.setFillColor(NSColor(hex: 0xFF4757).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 20))
+        }), let dest = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(dest, frame, nil)
+            if CGImageDestinationFinalize(dest) {
+                let before = GifLibrary.count
+                gifOK = GifLibrary.add(gifURL) && GifLibrary.count == before + 1
+                    && GifLibrary.frame(at: 0)?.width == 40 && !GifLibrary.add(URL(fileURLWithPath: "/etc/hosts"))
+            }
+        }
+        r.check("overlay", "GIF sticker import + first-frame decode", gifOK)
+        GifLibrary.remove(gifURL)
+        try? FileManager.default.removeItem(at: gifURL.deletingLastPathComponent())
+        r.check("overlay", "GIF search offline (no API key configured)", !GifLibrary.searchAvailable)
+
         let marker = NSColor(hex: 0x3CD094)
         guard let image = makeImage(width: 2560, height: 1600, draw: { ctx in
             ctx.setFillColor(NSColor(hex: 0x30343C).cgColor)
@@ -209,13 +243,26 @@ enum SelfTest {
                 view.testSelect(CGRect(x: 100, y: 50, width: 600, height: 400))
                 if mode == .capture {
                     view.testOpenEmoji()
-                    r.check("overlay", "emoji popover \(lang.rawValue)", (view.emojiPopover?.buttonCount ?? 0) == Theme.stampEmojis.count + 1,
-                            "\(view.emojiPopover?.buttonCount ?? 0) buttons")
-                    r.audit("overlay", "\(name) emoji popover \(lang.rawValue)", view)
+                    if let picker = view.emojiPicker {
+                        r.check("overlay", "emoji picker recent \(lang.rawValue)", picker.gridCount >= 10, "\(picker.gridCount) emoji")
+                        r.audit("overlay", "\(name) emoji picker \(lang.rawValue)", view)
+                        picker.jump(to: 3)
+                        r.check("overlay", "emoji picker category jump \(lang.rawValue)", picker.category == 3 && picker.gridCount > 50,
+                                "\(picker.gridCount) emoji in view")
+                        picker.jump(to: EmojiCatalog.categories.count)
+                        r.check("overlay", "emoji picker last section \(lang.rawValue)", picker.category == EmojiCatalog.categories.count
+                                && picker.items.count == EmojiCatalog.count + EmojiCatalog.recent.count, "\(picker.items.count) emoji in one scrolling list")
+                        picker.setQuery(lang == .tr ? "kalp" : "heart")
+                        r.check("overlay", "emoji picker search \(lang.rawValue)", picker.items.contains("❤️"), "\(picker.items.count) results")
+                        picker.setQuery("zzzqqq")
+                        r.audit("overlay", "\(name) emoji picker no results \(lang.rawValue)", view)
+                    } else {
+                        r.check("overlay", "emoji picker \(lang.rawValue)", false, "not opened")
+                    }
                     view.testOpenColors()
                     r.check("overlay", "color popover \(lang.rawValue)",
-                            view.emojiPopover == nil && (view.colorPopover?.buttonCount ?? 0) == Theme.annotationColors.count + 1 + Theme.strokeWidths.count,
-                            "\(Theme.annotationColors.count) colors + custom + \(Theme.strokeWidths.count) widths")
+                            view.emojiPicker == nil && (view.colorPopover?.buttonCount ?? 0) == Theme.annotationColors.count + 2 + Theme.strokeWidths.count,
+                            "\(Theme.annotationColors.count) colors + custom + \(Theme.strokeWidths.count) widths + text pill")
                 }
                 r.audit("overlay", "\(name) dock \(lang.rawValue)", view)
                 if mode == .ocr || mode == .colorPicker {
@@ -241,22 +288,49 @@ enum SelfTest {
         r.check("overlay", "color picker sampling", sampled == "#3CD094", sampled)
         view.testSelect(CGRect(x: 100, y: 50, width: 600, height: 400))
         let red = Theme.annotationColors[0]
+        newTools(r, view: view, color: red)
+        selectTool(r, view: view, color: red)
+        pickerMemory(r, view: view)
         view.testAdd(Annotation(tool: .rect, color: red, width: 4, points: [CGPoint(x: 150, y: 100), CGPoint(x: 300, y: 200)]))
         view.testAdd(Annotation(tool: .arrow, color: red, width: 4, points: [CGPoint(x: 400, y: 300), CGPoint(x: 500, y: 200)]))
         view.testAdd(Annotation(tool: .pen, color: red, width: 4, points: [CGPoint(x: 420, y: 120), CGPoint(x: 460, y: 160), CGPoint(x: 500, y: 130)]))
         view.testAdd(Annotation(tool: .highlighter, color: Theme.annotationColors[1], width: 4,
                                 points: [CGPoint(x: 150, y: 350), CGPoint(x: 350, y: 350)]))
         view.testAdd(Annotation(tool: .text, color: .white, width: 4, points: [CGPoint(x: 150, y: 250)], text: "Owlshot İğ"))
-        let stamp = Annotation(tool: .stamp, color: red, width: 4, points: [CGPoint(x: 600, y: 380)], text: Theme.stampEmojis[0])
+        let stamp = Annotation(tool: .stamp, color: red, width: 4, points: [CGPoint(x: 600, y: 380)], text: "🔥")
         r.check("overlay", "emoji stamp", stamp.isMeaningful && stamp.bounds.width > 20 && abs(stamp.bounds.midX - 600) < 1,
                 "\(stamp.bounds)")
         view.testAdd(stamp)
+        let gifFrame = makeImage(width: 16, height: 16, draw: { ctx in
+            ctx.setFillColor(NSColor(hex: 0x2ED573).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        })
+        let extra = [
+            Annotation(tool: .step, color: red, width: 4, points: [CGPoint(x: 250, y: 400)], text: "1"),
+            Annotation(tool: .spotlight, color: red, width: 4, points: [CGPoint(x: 550, y: 60), CGPoint(x: 690, y: 160)]),
+            Annotation(tool: .magnifier, color: red, width: 4, points: [CGPoint(x: 620, y: 260), CGPoint(x: 670, y: 260)], zoom: 3),
+            Annotation(tool: .text, color: red, width: 4, points: [CGPoint(x: 400, y: 400)], text: "Pill", pill: true),
+            Annotation(tool: .sticker, color: red, width: 4, points: [CGPoint(x: 600, y: 300)], image: gifFrame),
+        ]
+        r.check("overlay", "step / spotlight / magnifier / pill text / GIF sticker",
+                extra.allSatisfy { $0.isMeaningful && $0.bounds.width > 0 }, extra.map { "\($0.tool)" }.joined(separator: ", "))
+        // Windows dock order (DSelect, DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp, DStep, DSpotlight, DMagnifier).
+        r.check("overlay", "dock tools in Windows order", AnnotationTool.dockTools == [.select, .arrow, .rect, .pen, .highlighter,
+                .pixelate, .text, .stamp, .step, .spotlight, .magnifier], AnnotationTool.dockTools.map { "\($0)" }.joined(separator: ", "))
+        let mosaic = Annotation(tool: .pixelate, color: red, width: 4, points: [CGPoint(x: 700, y: 400), CGPoint(x: 760, y: 440)])
+        r.check("overlay", "pixelate rect: meaningful, unpadded bounds, hit inside",
+                mosaic.isMeaningful && mosaic.bounds == CGRect(x: 700, y: 400, width: 60, height: 40) && mosaic.hitTest(CGPoint(x: 730, y: 420)),
+                "\(mosaic.bounds)")
+        extra.forEach(view.testAdd)
         if let composed = view.composedImage() {
             r.check("overlay", "export at native resolution", composed.width == 1200 && composed.height == 800,
                     "\(composed.width) × \(composed.height) px")
             // Left edge of the rectangle: view (150, 150) → selection-local pixel (100, 200).
             let edge = PixelSampler.color(in: composed, x: 100, y: 200)?.hexString ?? "none"
             r.check("overlay", "annotations baked into export", edge == red.hexString, "rect edge \(edge)")
+            // Spotlight dims the selection outside its rect: view (120, 420) → selection pixel (40, 740).
+            let dimmed = PixelSampler.color(in: composed, x: 40, y: 740)?.hexString ?? "none"
+            r.check("overlay", "spotlight dims outside", dimmed != "#30343C", "outside pixel \(dimmed)")
             let pin = PinWindow.create(image: composed, frame: CGRect(x: 100, y: 100, width: 600, height: 400),
                                        saveFolder: controller.settings.saveFolder)
             let menuItems = pin.contextMenu().items.filter { !$0.isSeparatorItem }.count
@@ -269,7 +343,252 @@ enum SelfTest {
         }
         controller.close()
         r.check("overlay", "overlay windows released", controller.panels.isEmpty)
+        r.check("overlay", "emoji catalog + GIF frames released with the overlay", !EmojiCatalog.isLoaded)
         try? FileManager.default.removeItem(atPath: controller.settings.saveFolder)
+    }
+
+    /// Each new tool must change the export; undo must restore it byte for byte (Windows: same check).
+    private static func newTools(_ r: Report, view: OverlayView, color: NSColor) {
+        func pixels() -> Data? { view.composedImage()?.dataProvider?.data as Data? }
+        guard let blank = pixels() else {
+            r.check("overlay", "new tools", false, "no export")
+            return
+        }
+        let mid = CGPoint(x: 400, y: 250)
+        let sticker = makeImage(width: 16, height: 16, draw: { ctx in
+            ctx.setFillColor(NSColor(hex: 0x2ED573).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        })
+        let cases: [(String, Annotation)] = [
+            ("step badge", Annotation(tool: .step, color: color, width: 4, points: [mid], text: "1")),
+            ("spotlight", Annotation(tool: .spotlight, color: color, width: 4,
+                                     points: [CGPoint(x: 340, y: 210), CGPoint(x: 460, y: 290)])),
+            ("magnifier 2x", Annotation(tool: .magnifier, color: color, width: 4, points: [mid, CGPoint(x: 450, y: 250)])),
+            ("magnifier 3x", Annotation(tool: .magnifier, color: color, width: 4, points: [mid, CGPoint(x: 450, y: 250)], zoom: 3)),
+            ("text pill", Annotation(tool: .text, color: color, width: 4, points: [CGPoint(x: 300, y: 250)], text: "Pill İğ", pill: true)),
+            ("GIF sticker", Annotation(tool: .sticker, color: color, width: 4, points: [mid], image: sticker)),
+        ]
+        var rendered = 0
+        for (name, annotation) in cases {
+            view.testAdd(annotation)
+            let with = pixels()
+            if with != nil && with != blank { rendered += 1 } else { r.check("overlay", "tool \(name) renders", false) }
+            if annotation.pill {
+                var plain = annotation
+                plain.pill = false
+                view.testUndo()
+                view.testAdd(plain)
+                r.check("overlay", "text pill background drawn", pixels() != with)
+            }
+            view.testUndo()
+            r.check("overlay", "undo \(name)", view.annotations.isEmpty && pixels() == blank)
+            if !annotation.pill {
+                view.testRedo()
+                r.check("overlay", "redo \(name)", view.annotations.count == 1 && view.redoStack.isEmpty && pixels() == with)
+                view.testUndo()
+            }
+        }
+        cases.forEach { view.testAdd($0.1) }
+        let all = pixels()
+        cases.forEach { _ in view.testUndo() }
+        let unwound = view.annotations.isEmpty && pixels() == blank
+        cases.forEach { _ in view.testRedo() }
+        let rewound = view.annotations.count == cases.count && pixels() == all
+        view.testUndo()
+        view.testUndo()
+        view.testAdd(cases[0].1)   // a new layer ends the redo history
+        view.testRedo()
+        let cleared = view.redoStack.isEmpty && view.annotations.count == cases.count - 1
+        r.check("overlay", "new tools render into the export, undo / redo restore it, new layer clears redo",
+                rendered == cases.count && unwound && rewound && cleared, "\(rendered)/\(cases.count)")
+        view.annotations.indices.forEach { _ in view.testUndo() }
+    }
+
+    /// Select / Move on an emoji stamp: click picks it, drag moves it, Esc / empty click deselect, Delete removes it,
+    /// each change one undo step (Windows: same check).
+    private static func selectTool(_ r: Report, view: OverlayView, color: NSColor) {
+        func pixels() -> Data? { view.composedImage()?.dataProvider?.data as Data? }
+        let blank = pixels()
+        let mid = CGPoint(x: 400, y: 250), moved = CGPoint(x: 460, y: 290)
+        view.testAdd(Annotation(tool: .stamp, color: color, width: 4, points: [mid], text: "🔥"))
+        view.testTool(.select)
+        let placed = pixels()
+        var ok = true
+        func expect(_ condition: Bool, _ what: String) {
+            if !condition {
+                ok = false
+                r.check("overlay", "select tool: \(what)", false)
+            }
+        }
+        view.testPress(mid)
+        expect(view.selectedIndex == 0, "click selects the stamp")
+        view.display()   // selection box drawn
+        view.testDrag(CGPoint(x: 430, y: 270))
+        view.testDrag(moved)
+        view.testRelease()
+        let shifted = pixels()
+        expect(view.annotations.first?.points.first == moved, "drag moves the stamp")
+        expect(view.selectedIndex == 0, "stamp stays selected after the drag")
+        expect(view.undoStack.count == 2 && shifted != placed, "move is one undo step and changes the export")
+        view.testUndo()
+        expect(view.annotations.first?.points.first == mid && pixels() == placed, "undo restores the position")
+        view.testRedo()
+        expect(view.annotations.first?.points.first == moved && pixels() == shifted, "redo moves it again")
+        view.testPress(CGPoint(x: 110, y: 60))   // empty space inside the selection
+        view.testRelease()
+        expect(view.selectedIndex == nil, "click on empty space deselects")
+        view.testPress(moved)
+        view.testRelease()
+        expect(view.selectedIndex == 0 && view.undoStack.count == 2, "click without drag selects, adds no history")
+        view.testEscape()
+        expect(view.selectedIndex == nil && view.isOverlayOpen, "Esc only deselects")
+        view.testPress(moved)
+        view.testRelease()
+        view.testDelete()
+        expect(view.annotations.isEmpty && view.selectedIndex == nil && pixels() == blank, "Delete removes the stamp")
+        view.testUndo()
+        expect(view.annotations.first?.points.first == moved && pixels() == shifted, "undo brings the deleted stamp back")
+        view.testRedo()
+        expect(view.annotations.isEmpty, "redo deletes it again")
+        view.testUndo()
+        (0..<2).forEach { _ in view.testUndo() }
+        expect(view.annotations.isEmpty && view.undoStack.isEmpty && pixels() == blank, "undo stack unwinds to blank")
+        view.testTool(.select)
+        r.check("overlay", "select tool: click selects, drag moves, Esc / empty click deselect, Delete removes, undo / redo each step", ok)
+        selectResize(r, view: view, color: color)
+    }
+
+    /// Select tool resize handles: emoji corner scales uniformly with the opposite corner anchored, a rectangle corner
+    /// stretches it, an arrow endpoint moves; each drag is one undo step undo / redo restore (Windows: same check).
+    private static func selectResize(_ r: Report, view: OverlayView, color: NSColor) {
+        func pixels() -> Data? { view.composedImage()?.dataProvider?.data as Data? }
+        func approx(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 1 }
+        let pad = OverlayView.handlePad
+        var ok = true
+        func expect(_ condition: Bool, _ what: String) {
+            if !condition {
+                ok = false
+                r.check("overlay", "select resize: \(what)", false)
+            }
+        }
+        func reset() {   // deselect (not Esc: with nothing picked it would close the overlay) and unwind the history
+            view.testTool(.arrow)
+            while !view.undoStack.isEmpty { view.testUndo() }
+        }
+        let mid = CGPoint(x: 400, y: 250)
+
+        // Emoji: drag the bottom-right handle out by 40 pt.
+        view.testAdd(Annotation(tool: .stamp, color: color, width: 4, points: [mid], text: "🔥"))
+        view.testTool(.select)
+        view.testPress(mid)
+        view.testRelease()
+        expect(view.selectedIndex == 0, "click selects the stamp")
+        let small = pixels()
+        let b0 = view.annotations.first?.bounds ?? .zero
+        if let h2 = view.annotations.first?.handles(pad: pad)[2] {
+            view.testPress(h2)
+            view.testDrag(CGPoint(x: h2.x + 20, y: h2.y + 20))
+            view.testDrag(CGPoint(x: h2.x + 40, y: h2.y + 40))
+            view.testRelease()
+        }
+        let big = pixels()
+        let bigWidth = view.annotations.first?.width ?? 0
+        let b1 = view.annotations.first?.bounds ?? .zero
+        expect(bigWidth > 4 && b1.width > b0.width + 20, "corner handle enlarges the emoji")
+        expect(approx(b1.minX, b0.minX) && approx(b1.minY, b0.minY), "opposite (top-left) corner stays anchored")
+        expect(view.undoStack.count == 2 && big != small && view.selectedIndex == 0, "resize is one undo step, changes the export, keeps the selection")
+        view.testUndo()
+        expect(view.annotations.first?.width == 4 && pixels() == small, "undo restores the emoji size")
+        view.testRedo()
+        expect(view.annotations.first?.width == bigWidth && pixels() == big, "redo resizes it again")
+        reset()
+
+        // Rectangle: drag the top-left handle 30 / 20 pt outwards, bottom-right stays put.
+        view.testAdd(Annotation(tool: .rect, color: color, width: 4,
+                                points: [CGPoint(x: mid.x - 60, y: mid.y - 40), CGPoint(x: mid.x + 60, y: mid.y + 40)]))
+        view.testTool(.select)
+        view.testPress(CGPoint(x: mid.x + 60, y: mid.y))   // on the outline
+        view.testRelease()
+        expect(view.selectedIndex == 0, "click on the outline selects the rectangle")
+        if let h0 = view.annotations.first?.handles(pad: pad)[0] {
+            view.testPress(h0)
+            view.testDrag(CGPoint(x: h0.x - 30, y: h0.y - 20))
+            view.testRelease()
+        }
+        if let p = view.annotations.first?.points, p.count == 2 {
+            expect(approx(min(p[0].x, p[1].x), mid.x - 90) && approx(min(p[0].y, p[1].y), mid.y - 60) &&
+                   approx(max(p[0].x, p[1].x), mid.x + 60) && approx(max(p[0].y, p[1].y), mid.y + 40),
+                   "rectangle corner resizes with the opposite corner anchored")
+        } else {
+            expect(false, "rectangle kept its two corners")
+        }
+        view.testUndo()
+        expect(view.annotations.first?.points.first == CGPoint(x: mid.x - 60, y: mid.y - 40), "undo restores the rectangle")
+        reset()
+
+        // Arrow: drag the end point; the start stays.
+        let start = CGPoint(x: mid.x - 80, y: mid.y), end = CGPoint(x: mid.x + 80, y: mid.y)
+        view.testAdd(Annotation(tool: .arrow, color: color, width: 4, points: [start, end]))
+        view.testTool(.select)
+        view.testPress(mid)
+        view.testRelease()
+        expect(view.selectedIndex == 0, "click selects the arrow")
+        view.testPress(end)
+        view.testDrag(CGPoint(x: end.x - 20, y: end.y + 50))
+        view.testRelease()
+        expect(view.annotations.first?.points == [start, CGPoint(x: end.x - 20, y: end.y + 50)], "arrow end handle changes length / angle")
+        view.testUndo()
+        expect(view.annotations.first?.points == [start, end], "undo restores the arrow")
+        reset()
+        view.testTool(.select)
+        r.check("overlay", "select resize: emoji corner scales (opposite corner anchored), rectangle corner, arrow endpoint, one undo / redo step each", ok)
+    }
+
+    private static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
+    }
+
+    /// Picker memory: overlay idle → picker open (every category jump / search) → closed, three rounds.
+    private static func pickerMemory(_ r: Report, view: OverlayView) {
+        EmojiCatalog.unload()
+        let idle = footprintMB()
+        var peak = idle
+        var released = true
+        for _ in 0..<3 {
+            autoreleasepool {
+                view.testOpenEmoji()
+                if let picker = view.emojiPicker {
+                    for category in 0...EmojiCatalog.categories.count {
+                        picker.jump(to: category)
+                        picker.display()
+                        peak = max(peak, footprintMB())
+                    }
+                    for query in ["kalp", "heart", "zzzqqq"] {
+                        picker.setQuery(query)
+                        picker.display()
+                        peak = max(peak, footprintMB())
+                    }
+                }
+                view.testClosePicker()
+                released = released && view.emojiPicker == nil
+            }
+        }
+        let closed = footprintMB()
+        r.check("overlay", "Emoji picker released on close", released)
+        let detail = String(format: "overlay idle %.1f MB, picker open peak %.1f MB (%+.1f), closed %.1f MB (%+.1f), 3 rounds",
+                            idle, peak, peak - idle, closed, closed - idle)
+        if closed - idle < 4 {
+            r.check("overlay", "Emoji/GIF picker RAM (footprint)", true, detail)
+        } else {
+            r.warn("overlay", "Emoji/GIF picker RAM (footprint)", detail)
+        }
     }
 
     // MARK: OCR

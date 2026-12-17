@@ -122,6 +122,19 @@ enum class S : uint16_t {
     ToolEmoji,
     ToolCustomColor,
     ToolMoreEmoji,
+    ToolStep,
+    ToolSpotlight,
+    ToolMagnifier,
+    ToolTextPill,
+    PickerGif,
+    EmojiSearch,
+    EmojiRecent,
+    EmojiNoResults,
+    GifImport,
+    GifHint,
+    GifImportFailed,
+    ToolRedo,
+    ToolSelect,
     Count
 };
 
@@ -252,9 +265,22 @@ inline constexpr LocEntry kLoc[] = {
     { S::ColorPickerSub,        L"Copy the HEX color of any pixel",           L"Herhangi bir pikselin HEX rengini kopyala" },
     { S::TipMaximize,           L"Maximize",                                  L"Ekranı kapla" },
     { S::TipRestore,            L"Restore down",                              L"Önceki boyutuna getir" },
-    { S::ToolEmoji,             L"Emoji & stamps",                            L"Emoji ve damgalar" },
+    { S::ToolEmoji,             L"Emoji & GIF",                               L"Emoji ve GIF" },
     { S::ToolCustomColor,       L"Custom color…",                             L"Özel renk…" },
     { S::ToolMoreEmoji,         L"More emoji",                                L"Daha fazla emoji" },
+    { S::ToolStep,              L"Step number (1, 2, 3…)",                    L"Adım numarası (1, 2, 3…)" },
+    { S::ToolSpotlight,         L"Spotlight: dim everything else",            L"Odak: geri kalanı karart" },
+    { S::ToolMagnifier,         L"Magnifier 2×  •  Shift 3×",                 L"Büyüteç 2×  •  Shift 3×" },
+    { S::ToolTextPill,          L"Text background",                           L"Metin arka planı" },
+    { S::PickerGif,             L"GIF",                                       L"GIF" },
+    { S::EmojiSearch,           L"Search emoji",                              L"Emoji ara" },
+    { S::EmojiRecent,           L"Recent",                                    L"Son kullanılanlar" },
+    { S::EmojiNoResults,        L"No emoji found",                            L"Emoji bulunamadı" },
+    { S::GifImport,             L"Import GIF…",                               L"GIF içe aktar…" },
+    { S::GifHint,               L"Paste or drop .gif files",                  L".gif dosyalarını yapıştır veya bırak" },
+    { S::GifImportFailed,       L"Could not open the GIF",                    L"GIF açılamadı" },
+    { S::ToolRedo,              L"Redo",                                      L"Yinele" },
+    { S::ToolSelect,            L"Select / Move  •  Del to delete",           L"Seç / Taşı  •  Del ile sil" },
 };
 
 consteval bool LocTableIsComplete() {

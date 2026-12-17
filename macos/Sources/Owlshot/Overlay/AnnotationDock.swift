@@ -11,9 +11,11 @@ protocol AnnotationDockDelegate: AnyObject {
 /// Record: Cancel, Record (coral).
 final class AnnotationDock: RoundedBox {
     enum Kind { case annotate, record }
-    enum Command: Int { case colors = 100, undo, pin, save, cancel, copy, record }
+    enum Command: Int { case colors = 100, undo, redo, pin, save, cancel, copy, record }
 
     let kind: Kind
+    private var canRedo = false
+    private(set) var redoButton: IconButton?
     weak var delegate: AnnotationDockDelegate?
     private(set) var toolButtons: [AnnotationTool: IconButton] = [:]
     private(set) var colorButton: SwatchButton?
@@ -42,10 +44,11 @@ final class AnnotationDock: RoundedBox {
         subviews.forEach { $0.removeFromSuperview() }
         toolButtons.removeAll()
         colorButton = nil
+        redoButton = nil
         var items: [NSView?] = []   // nil = separator
         switch kind {
         case .annotate:
-            for tool in AnnotationTool.allCases {
+            for tool in AnnotationTool.dockTools {
                 let button = IconButton(symbol: tool.symbol, fallback: tool.fallback, target: self, action: #selector(toolClicked(_:)))
                 button.tag = tool.rawValue
                 button.toolTip = L(tool.label)
@@ -61,6 +64,10 @@ final class AnnotationDock: RoundedBox {
             colorButton = swatch
             items.append(swatch)
             items.append(icon("arrow.uturn.backward", "↶", .undo, .toolUndo))
+            let redo = icon("arrow.uturn.forward", "↷", .redo, .toolRedo)
+            redo.alphaValue = canRedo ? 1 : 0.4
+            redoButton = redo
+            items.append(redo)
             items.append(nil)
             items.append(icon("pin", "P", .pin, .ovPin))
             items.append(icon("square.and.arrow.down", "S", .save, .ovSave))
@@ -101,6 +108,12 @@ final class AnnotationDock: RoundedBox {
 
     func setActive(_ tool: AnnotationTool) {
         for (key, button) in toolButtons { button.isActive = key == tool }
+    }
+
+    /// Redo dims while there is nothing to bring back.
+    func setCanRedo(_ can: Bool) {
+        canRedo = can
+        redoButton?.alphaValue = can ? 1 : 0.4
     }
 
     func setColor(_ color: NSColor) {

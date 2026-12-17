@@ -4,7 +4,7 @@
 enum class Icon {
     Camera, Video, Pin, Eyedropper, Keyboard, Crop, Gear, Mic, Speaker,
     Clipboard, Folder, Minimize, Close, Tray, Save, Globe, Info,
-    Arrow, Square, Pen, Highlighter, Pixelate, Text, Undo, Ocr, OcrEdit, Maximize, Restore, Smiley
+    Arrow, Square, Pen, Highlighter, Pixelate, Text, Undo, Ocr, OcrEdit, Maximize, Restore, Smiley, Step, Spotlight, Magnifier, Redo, Cursor
 };
 
 // Draws a 24-unit-grid line icon scaled into `box` (square).

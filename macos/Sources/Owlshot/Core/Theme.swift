@@ -21,8 +21,6 @@ enum Theme {
         0xFF4757, 0xFF9F1C, 0xFFE600, 0x2ED573, 0x39FF14, 0x00E5FF,
         0x1E90FF, 0xA55EEA, 0xFF2D95, 0xFFFFFF, 0x8A8F9D, 0x111111,
     ] as [UInt32]).map { NSColor(hex: $0) }
-    /// Emoji / stamp picker, same order as Windows `kStamps`.
-    static let stampEmojis = ["🔥", "✅", "❌", "👀", "❤️", "👍", "🎉", "⚠️", "💡", "😂"]
     /// Annotation stroke widths in points.
     static let strokeWidths: [CGFloat] = [2, 4, 8, 14]
 

@@ -2,6 +2,7 @@
 
 - `windows/` — Win32 C++ app (CMake + Ninja + MSVC). See `windows/CLAUDE.md`.
 - `macos/` — Swift app (SwiftPM, universal arm64 + x86_64 `.dmg`). See `macos/CLAUDE.md`.
+- `shared/emoji_catalog.json` — single emoji catalog (categories + EN/TR keywords) for both apps: Windows embeds it as RCDATA 2 (`owlshot.rc`), macOS copies it into `Contents/Resources` (`scripts/build_app.sh`). Edit only this file.
 
 ## Parity rule (mandatory)
 
@@ -14,7 +15,7 @@
 
 ### Known platform exceptions (approved)
 - **`Fn` / Globe shortcuts are macOS-only.** macOS sees Fn as `NSEvent.ModifierFlags.function` (Carbon bit 17): `Hotkey.function`, standalone `Hotkey.fnAlone` (fires on release if no other key was pressed) and combos such as `🌐⇧A`. Carbon `RegisterEventHotKey` ignores Fn, so these go through `NSEvent` global/local monitors (global needs Accessibility). Arrows, F-keys, Home/End/PgUp/PgDn always carry `.function`, so Fn cannot be combined with them. On Windows the keyboard firmware/BIOS consumes Fn before the OS sees it: no Windows counterpart is possible.
-- Annotation palette (`kPalette` / `Theme.annotationColors`, 12 colours) and emoji stamps (`kStamps` / `Theme.stampEmojis`) must stay identical and in the same order on both platforms. Custom colour uses the native dialog (Windows `ChooseColorW`, macOS `NSColorPanel` incl. its HEX field); "More emoji" opens the native picker (Windows Win+. panel, macOS Character Viewer).
+- Annotation palette (`kPalette` / `Theme.annotationColors`, 12 colours) and the dock tool order (`Select, Arrow, Rect, Pen, Highlighter, Pixelate, Text, Emoji, Step, Spotlight, Magnifier`: Windows `Tool` / `DArrow…`, macOS `AnnotationTool.dockTools`) must stay identical and in the same order on both platforms. Emoji stamps come only from `shared/emoji_catalog.json`. Custom colour uses the native dialog (Windows `ChooseColorW`, macOS `NSColorPanel` incl. its HEX field); "More emoji" opens the native picker (Windows Win+. panel, macOS Character Viewer).
 
 ## CI
 

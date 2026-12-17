@@ -5,6 +5,9 @@
 // File icon (Explorer, Desktop, shortcuts). Regenerate with: powershell -File tools\make_icon.ps1
 1 ICON "owlshot.ico"
 
+// Shared emoji catalog (monorepo shared/, found through the RC include path set in CMakeLists.txt).
+2 RCDATA "emoji_catalog.json"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION     OWLSHOT_VERSION_RC
  PRODUCTVERSION  OWLSHOT_VERSION_RC

@@ -8,6 +8,7 @@
 #include "main_window.h"
 #include "ocr_editor_window.h"
 #include "ocr_engine.h"
+#include "emoji_catalog.h"
 #include "overlay_window.h"
 #include "pin_window.h"
 #include "recorder.h"
@@ -209,6 +210,7 @@ void TestUi() {
 
 void TestOverlay() {
     std::wstring log;
+    if (!EmojiCatalog_SelfTest(log)) g_ok = false;
     Image shot;
     const bool ok = Overlay_SelfTest(log, shot);
     g_log += log;

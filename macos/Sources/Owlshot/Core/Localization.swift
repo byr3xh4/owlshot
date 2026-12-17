@@ -46,9 +46,11 @@ enum S: CaseIterable {
     case ocrQuick, ocrEditor, ocrHint, ocrJoin, ocrClean, ocrUpper, ocrLower, ocrCopy, ocrCopiedFmt
     case ocrNoText, ocrNoEngine, ocrBusy, ocrEditorHint, ocrTip
     case statusWindowOpen, quickSettings, ocrQuickSub, ocrEditorSub, pinSub, colorPickerSub, tipMaximize, tipRestore
-    case toolEmoji, toolCustomColor, toolMoreEmoji
+    case toolEmoji, toolCustomColor, toolMoreEmoji, toolStep, toolSpotlight, toolMagnifier, toolTextPill
+    case pickerGif, emojiSearch, emojiRecent, emojiNoResults, gifImport, gifHint, gifImportFailed
+    case toolRedo, toolSelect
     // macOS additions
-    case toolSelect, toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
+    case toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
     case recPause, recResume, recStop, recPaused, pvSaveAs, pvSavedText, ocrSaveTxt, ocrSavedText
     case permScreenTitle, permScreenText, permMicText, launchAtLoginFailed, trayOpen, settingsTitle, pinCopy, pinSave
     case pinOriginalSize, hotkeyReserved
@@ -173,10 +175,22 @@ enum S: CaseIterable {
         case .colorPickerSub: return ("Copy the HEX color of any pixel", "Herhangi bir pikselin HEX rengini kopyala")
         case .tipMaximize: return ("Maximize", "Ekranı kapla")
         case .tipRestore: return ("Restore down", "Önceki boyutuna getir")
-        case .toolSelect: return ("Select / Move", "Seç / Taşı")
-        case .toolEmoji: return ("Emoji & stamps", "Emoji ve damgalar")
+        case .toolEmoji: return ("Emoji & GIF", "Emoji ve GIF")
         case .toolCustomColor: return ("Custom color…", "Özel renk…")
         case .toolMoreEmoji: return ("More emoji", "Daha fazla emoji")
+        case .toolStep: return ("Step number (1, 2, 3…)", "Adım numarası (1, 2, 3…)")
+        case .toolSpotlight: return ("Spotlight: dim everything else", "Odak: geri kalanı karart")
+        case .toolMagnifier: return ("Magnifier 2×  •  Shift 3×", "Büyüteç 2×  •  Shift 3×")
+        case .toolTextPill: return ("Text background", "Metin arka planı")
+        case .pickerGif: return ("GIF", "GIF")
+        case .emojiSearch: return ("Search emoji", "Emoji ara")
+        case .emojiRecent: return ("Recent", "Son kullanılanlar")
+        case .emojiNoResults: return ("No emoji found", "Emoji bulunamadı")
+        case .gifImport: return ("Import GIF…", "GIF içe aktar…")
+        case .gifHint: return ("Paste or drop .gif files", ".gif dosyalarını yapıştır veya bırak")
+        case .gifImportFailed: return ("Could not open the GIF", "GIF açılamadı")
+        case .toolRedo: return ("Redo  ⇧⌘Z", "Yinele  ⇧⌘Z")
+        case .toolSelect: return ("Select / Move  •  Del to delete", "Seç / Taşı  •  Del ile sil")
         case .toolColorTitle: return ("Color", "Renk")
         case .toolWidthTitle: return ("Width", "Kalınlık")
         case .eyedropperHint: return ("Press C to copy the color under the cursor", "İmlecin altındaki rengi kopyalamak için C")

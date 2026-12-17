@@ -38,6 +38,7 @@ add_executable(Owlshot WIN32
     src/ocr_engine.cpp
     src/ocr_editor_window.cpp
     src/selftest.cpp
+    src/emoji_catalog.cpp
     src/owlshot.rc
     src/app.manifest
 )
@@ -62,6 +63,10 @@ target_compile_options(Owlshot PRIVATE
     $<$<CONFIG:Release>:/O1 /GL /Gy /GS>
     $<$<CONFIG:MinSizeRel>:/O1 /GL /Gy>
 )
+
+# shared/emoji_catalog.json is embedded as RCDATA 2 (macOS bundles the same file).
+target_include_directories(Owlshot PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../shared)
+set_source_files_properties(src/owlshot.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../shared/emoji_catalog.json)
 
 target_link_options(Owlshot PRIVATE
     /MANIFESTUAC:NO   # UAC level comes from src/app.manifest
