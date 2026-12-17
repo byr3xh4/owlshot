@@ -26,7 +26,7 @@ Status: Core/UI/Overlay/OCR/Video [UNVERIFIED]. Mark a module [UNVERIFIED] when 
 
 ## Build
 - `scripts/build_app.sh`: `swift build -c release --arch arm64 --arch x86_64`, bundles `build/Owlshot.app` (Info.plist, lproj), creates `AppIcon.icns` (`Owlshot --make-iconset` + `iconutil`), ad-hoc `codesign`, runs `--selftest all` (fail = stop), then builds `build/Owlshot-macOS.dmg` with `hdiutil`.
-- CI: `.github/workflows/build-all.yml` runs the same script on `macos-15` (Apple Silicon) for every push to `main` and uploads the DMG + ZIP; a `v*` tag sets `OWLSHOT_VERSION` and publishes them in the release.
+- CI: `.github/workflows/build-all.yml` runs the same script on `macos-15-intel` for every push to `main` and uploads the DMG + ZIP; a `v*` tag sets `OWLSHOT_VERSION` and publishes them in the release.
 - This repo is edited on Windows: Swift cannot be compiled here. Keep code simple enough to check by reading; CI is the compiler.
 
 ## Testing
