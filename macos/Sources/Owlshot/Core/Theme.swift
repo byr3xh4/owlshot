@@ -15,8 +15,14 @@ enum Theme {
     static let icon = NSColor(hex: 0xE2E4E9)
     static let dim = NSColor(hex: 0x0B0D12, alpha: 0.45)   // capture overlay backdrop
 
-    /// Annotation colours (dock colour picker), in order.
-    static let annotationColors: [NSColor] = ([0xFF4757, 0xFFA502, 0x3CD094, 0x1E90FF, 0xA55EEA, 0xFFFFFF] as [UInt32]).map { NSColor(hex: $0) }
+    /// 12 high-contrast annotation colours (dock colour picker), same order as Windows `kPalette`:
+    /// vivid, neon highlighter, and tones that read on both dark and light screenshots.
+    static let annotationColors: [NSColor] = ([
+        0xFF4757, 0xFF9F1C, 0xFFE600, 0x2ED573, 0x39FF14, 0x00E5FF,
+        0x1E90FF, 0xA55EEA, 0xFF2D95, 0xFFFFFF, 0x8A8F9D, 0x111111,
+    ] as [UInt32]).map { NSColor(hex: $0) }
+    /// Emoji / stamp picker, same order as Windows `kStamps`.
+    static let stampEmojis = ["🔥", "✅", "❌", "👀", "❤️", "👍", "🎉", "⚠️", "💡", "😂"]
     /// Annotation stroke widths in points.
     static let strokeWidths: [CGFloat] = [2, 4, 8, 14]
 

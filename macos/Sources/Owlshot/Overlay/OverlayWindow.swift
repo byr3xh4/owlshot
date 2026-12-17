@@ -153,12 +153,17 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     private(set) var tool: AnnotationTool = .select
     private(set) var dock: AnnotationDock?
     private(set) var colorPopover: ColorPickerPopover?
+    private(set) var emojiPopover: EmojiPopover?
     private(set) var hint: RoundedBox?
     private var draft: Annotation?
     private var editingText: Int?
     private var mouse: CGPoint?
-    private var colorIndex = 0
+    private var currentColor = Theme.annotationColors[0]
     private var widthIndex = 1
+    /// Emoji placed by the stamp tool.
+    private(set) var stamp = Theme.stampEmojis[0]
+    /// The system colour panel is open for this view (custom colour).
+    private var colorPanelOpen = false
 
     private enum Drag {
         case none
@@ -191,14 +196,14 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     /// Capture and Pin select + annotate (Windows `Annotating()`).
     var annotates: Bool { mode == .capture || mode == .pin }
 
-    private var currentColor: NSColor { Theme.annotationColors[colorIndex] }
     private var currentWidth: CGFloat { Theme.strokeWidths[widthIndex] }
 
     // MARK: Layout
 
     func refreshLanguage() {
         dock?.rebuild(activeTool: tool, color: currentColor)
-        colorPopover?.rebuild(colorIndex: colorIndex, widthIndex: widthIndex)
+        colorPopover?.rebuild(color: currentColor, widthIndex: widthIndex)
+        emojiPopover?.rebuild(selected: stamp)
         rebuildHint()
         layoutChrome()
     }
@@ -236,8 +241,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             if y < 8 { y = max(8, sel.maxY - size.height - 10) }
         }
         dock.setFrameOrigin(NSPoint(x: x, y: y))
-        if let popover = colorPopover {
-            let anchor = dock.colorButton.map { dock.convert($0.frame, to: self) } ?? dock.frame
+        let anchors: [(NSView?, NSView?)] = [(colorPopover, dock.colorButton), (emojiPopover, dock.toolButtons[.stamp])]
+        for case let (popover?, button) in anchors {
+            let anchor = button.map { dock.convert($0.frame, to: self) } ?? dock.frame
             var px = min(max(8, anchor.midX - popover.frame.width / 2), bounds.width - popover.frame.width - 8)
             px = max(8, px)
             var py = dock.frame.maxY + 8
@@ -258,7 +264,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     private func hideDock() {
-        closeColorPopover()
+        closePopovers()
         dock?.removeFromSuperview()
         dock = nil
     }
@@ -277,6 +283,13 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     /// Releases the dock and popover before the window closes.
     func teardown() {
         hideDock()
+        if colorPanelOpen {
+            colorPanelOpen = false
+            NSColorPanel.shared.setTarget(nil)
+            NSColorPanel.shared.setAction(nil)
+            NSColorPanel.shared.orderOut(nil)
+        }
+        restoreLevel()
         hint?.removeFromSuperview()
         hint = nil
     }
@@ -308,7 +321,8 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         let p = clampToBounds(convert(event.locationInWindow, from: nil))
         mouse = p
         commitText()
-        closeColorPopover()
+        closePopovers()
+        restoreLevel()
         if mode == .colorPicker {
             copyColorUnderMouse()
             return
@@ -342,6 +356,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             guard sel.contains(p) else { return }
             annotations.append(Annotation(tool: .text, color: currentColor, width: currentWidth, points: [p]))
             editingText = annotations.count - 1
+        case .stamp:
+            guard sel.contains(p) else { return }
+            annotations.append(Annotation(tool: .stamp, color: currentColor, width: currentWidth, points: [p], text: stamp))
         case .arrow, .rect, .pen, .highlighter:
             guard sel.contains(p) else { return }
             let points = (tool == .arrow || tool == .rect) ? [p, p] : [p]
@@ -439,16 +456,29 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         switch Int(event.keyCode) {
         case kVK_Escape:
-            if colorPopover != nil { closeColorPopover() } else { controller?.finish(.cancelled) }
+            if colorPopover != nil || emojiPopover != nil { closePopovers() } else { controller?.finish(.cancelled) }
         case kVK_Return, kVK_ANSI_KeypadEnter:
             primaryAction()
         default:
             if command && key == "c" { copyAndClose() }
             else if command && key == "s" { saveAndClose() }
             else if command && key == "z" { undo() }
+            else if !command && tool == .stamp, takeStamp(event.characters ?? "") { return }
             else if !command && key == "c" { copyColorUnderMouse() }
             else { super.keyDown(with: event) }
         }
+    }
+
+    /// A typed non-ASCII character (emoji) becomes the stamp; ASCII keys stay shortcuts.
+    fileprivate func takeStamp(_ text: String) -> Bool {
+        guard let last = text.last, !last.isASCII, !last.unicodeScalars.contains(where: {
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+        }) else { return false }
+        stamp = String(last)
+        emojiPopover?.rebuild(selected: stamp)
+        closePopovers()
+        restoreLevel()
+        return true
     }
 
     private func editText(_ index: Int, with event: NSEvent) {
@@ -470,6 +500,16 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             }
             annotations[index].text.append(contentsOf: typed)
         }
+        needsDisplay = true
+    }
+
+    var editingTextIndex: Int? { editingText }
+
+    fileprivate func appendToEditedText(_ index: Int, _ text: String) {
+        guard annotations.indices.contains(index) else { return }
+        annotations[index].text.append(contentsOf: text.filter { ch in
+            !ch.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        })
         needsDisplay = true
     }
 
@@ -569,15 +609,16 @@ final class OverlayView: NSView, AnnotationDockDelegate {
 
     private func toggleColorPopover() {
         if colorPopover != nil {
-            closeColorPopover()
+            closePopovers()
             return
         }
-        let popover = ColorPickerPopover(colorIndex: colorIndex, widthIndex: widthIndex)
-        popover.onColor = { [weak self] index in
-            guard let self else { return }
-            self.colorIndex = index
-            self.dock?.setColor(self.currentColor)
-            self.recolorEditedText()
+        closePopovers()
+        let popover = ColorPickerPopover(color: currentColor, widthIndex: widthIndex)
+        popover.onColor = { [weak self] color in
+            self?.setColor(color)
+        }
+        popover.onCustom = { [weak self] in
+            self?.openColorPanel()
         }
         popover.onWidth = { [weak self] index in
             self?.widthIndex = index
@@ -587,9 +628,76 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         layoutChrome()
     }
 
-    private func closeColorPopover() {
+    private func toggleEmojiPopover() {
+        if emojiPopover != nil {
+            closePopovers()
+            return
+        }
+        closePopovers()
+        let popover = EmojiPopover(selected: stamp)
+        popover.onEmoji = { [weak self] emoji in
+            guard let self else { return }
+            self.stamp = emoji
+            self.closePopovers()
+        }
+        popover.onMore = { [weak self] in
+            self?.openCharacterViewer()
+        }
+        addSubview(popover)
+        emojiPopover = popover
+        layoutChrome()
+    }
+
+    private func closePopovers() {
         colorPopover?.removeFromSuperview()
         colorPopover = nil
+        emojiPopover?.removeFromSuperview()
+        emojiPopover = nil
+    }
+
+    private func setColor(_ color: NSColor) {
+        currentColor = color
+        dock?.setColor(color)
+        colorPopover?.select(color)
+        recolorEditedText()
+    }
+
+    /// System colour panel (wheel, sliders, HEX field) above the screen-saver-level overlay.
+    private func openColorPanel() {
+        guard !AppEnv.headless else { return }
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.mode = .wheel
+        panel.color = currentColor
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.setTarget(self)
+        panel.setAction(#selector(colorPanelChanged(_:)))
+        colorPanelOpen = true
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func colorPanelChanged(_ sender: NSColorPanel) {
+        guard let rgb = sender.color.usingColorSpace(.sRGB) else { return }
+        setColor(rgb)
+        needsDisplay = true
+    }
+
+    /// macOS Character Viewer. Its window is not above screen-saver level, so the overlays step down to floating
+    /// until an emoji arrives (or the next click / close).
+    private func openCharacterViewer() {
+        tool = .stamp
+        dock?.setActive(.stamp)
+        closePopovers()
+        guard !AppEnv.headless else { return }
+        for case let panel as OverlayPanel in NSApp.windows { panel.level = .floating }
+        window?.makeFirstResponder(self)
+        NSApp.orderFrontCharacterPalette(nil)
+    }
+
+    private func restoreLevel() {
+        for case let panel as OverlayPanel in NSApp.windows where panel.level != .screenSaver { panel.level = .screenSaver }
     }
 
     private func recolorEditedText() {
@@ -603,7 +711,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     func dock(_ dock: AnnotationDock, selected tool: AnnotationTool) {
         commitText()
         self.tool = tool
-        closeColorPopover()
+        if tool == .stamp { toggleEmojiPopover() } else { closePopovers() }
     }
 
     func dock(_ dock: AnnotationDock, command: AnnotationDock.Command, sender: NSView) {
@@ -756,7 +864,39 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         if colorPopover == nil { toggleColorPopover() }
     }
 
+    func testOpenEmoji() {
+        if emojiPopover == nil { toggleEmojiPopover() }
+    }
+
     func testSetMouse(_ point: CGPoint?) {
         mouse = point
+    }
+}
+
+/// Text input client only so the macOS Character Viewer (emoji picker) can deliver its pick: an emoji becomes the
+/// stamp, or is typed into the text being edited. Keys still arrive through `keyDown` (no `interpretKeyEvents`).
+extension OverlayView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        if let index = editingTextIndex {
+            appendToEditedText(index, text)
+        } else if tool == .stamp {
+            _ = takeStamp(text)
+        }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+    func unmarkText() {}
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func hasMarkedText() -> Bool { false }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let anchor = mouse ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let rect = convert(NSRect(x: anchor.x, y: anchor.y, width: 1, height: 20), to: nil)
+        return window?.convertToScreen(rect) ?? .zero
     }
 }

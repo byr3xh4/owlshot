@@ -46,6 +46,7 @@ enum S: CaseIterable {
     case ocrQuick, ocrEditor, ocrHint, ocrJoin, ocrClean, ocrUpper, ocrLower, ocrCopy, ocrCopiedFmt
     case ocrNoText, ocrNoEngine, ocrBusy, ocrEditorHint, ocrTip
     case statusWindowOpen, quickSettings, ocrQuickSub, ocrEditorSub, pinSub, colorPickerSub, tipMaximize, tipRestore
+    case toolEmoji, toolCustomColor, toolMoreEmoji
     // macOS additions
     case toolSelect, toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
     case recPause, recResume, recStop, recPaused, pvSaveAs, pvSavedText, ocrSaveTxt, ocrSavedText
@@ -173,6 +174,9 @@ enum S: CaseIterable {
         case .tipMaximize: return ("Maximize", "Ekranı kapla")
         case .tipRestore: return ("Restore down", "Önceki boyutuna getir")
         case .toolSelect: return ("Select / Move", "Seç / Taşı")
+        case .toolEmoji: return ("Emoji & stamps", "Emoji ve damgalar")
+        case .toolCustomColor: return ("Custom color…", "Özel renk…")
+        case .toolMoreEmoji: return ("More emoji", "Daha fazla emoji")
         case .toolColorTitle: return ("Color", "Renk")
         case .toolWidthTitle: return ("Width", "Kalınlık")
         case .eyedropperHint: return ("Press C to copy the color under the cursor", "İmlecin altındaki rengi kopyalamak için C")

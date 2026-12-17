@@ -189,6 +189,12 @@ void DrawIcon(ID2D1RenderTarget* rt, Icon icon, const D2D1_RECT_F& box, ID2D1Bru
         d.line(12.0f, 5.5f, 12.0f, 19.0f);
         d.line(9.5f, 19.0f, 14.5f, 19.0f);
         break;
+    case Icon::Smiley:
+        d.circle(12.0f, 12.0f, 9.0f);
+        d.fillRect(8.4f, 8.6f, 10.2f, 10.4f);
+        d.fillRect(13.8f, 8.6f, 15.6f, 10.4f);
+        d.arc(8.0f, 13.8f, 16.0f, 13.8f, 4.6f, CCW);
+        break;
     case Icon::Undo:
         d.poly({ V(8.5f, 4.5f), V(4.5f, 8.5f), V(8.5f, 12.5f) }, false);
         d.line(4.5f, 8.5f, 14.0f, 8.5f);

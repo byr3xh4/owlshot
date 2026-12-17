@@ -86,6 +86,7 @@ target_link_libraries(Owlshot PRIVATE
     psapi
     advapi32
     uuid
+    comdlg32
     windowsapp
     d3d11
     dxgi

@@ -129,7 +129,7 @@ void DrawTextAnnot(ID2D1RenderTarget* rt, const Annot& a, ID2D1SolidColorBrush* 
         const float sh = std::max(1.0f, size / 22.0f);
         ComPtr<ID2D1SolidColorBrush> shadow = Brush(rt, 0x000000, a.color == 0xFFFFFF ? 0.55f : 0.30f);
         if (shadow) rt->DrawTextLayout(gfx::P(o.x + sh, o.y + sh), layout.Get(), shadow.Get());
-        rt->DrawTextLayout(o, layout.Get(), br);
+        rt->DrawTextLayout(o, layout.Get(), br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);  // typed emoji keep their colors
     }
     if (caret) {
         const UINT32 n = static_cast<UINT32>(a.text.size());
@@ -145,9 +145,27 @@ void DrawTextAnnot(ID2D1RenderTarget* rt, const Annot& a, ID2D1SolidColorBrush* 
     }
 }
 
+// Color emoji (Segoe UI Emoji color glyphs), centered on the click point.
+void DrawStamp(ID2D1RenderTarget* rt, const Annot& a, ID2D1SolidColorBrush* br) {
+    if (a.text.empty()) return;
+    const float size = Annot_StampSize(a.width);
+    ComPtr<IDWriteTextFormat> fmt;
+    if (FAILED(gfx::DW()->CreateTextFormat(L"Segoe UI Emoji", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                           DWRITE_FONT_STRETCH_NORMAL, size, L"", &fmt)))
+        return;
+    fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    const float h = size * 1.5f;
+    const D2D1_RECT_F r = gfx::R(a.pts[0].x - h, a.pts[0].y - h * 0.5f, a.pts[0].x + h, a.pts[0].y + h * 0.5f);
+    rt->DrawText(a.text.c_str(), static_cast<UINT32>(a.text.size()), fmt.Get(), r, br,
+                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP);
+}
+
 } // namespace
 
 float Annot_FontSize(float width) { return 8.0f + width * 3.0f; }
+float Annot_StampSize(float width) { return Annot_FontSize(width) * 1.8f; }
 
 void Annot_Draw(ID2D1RenderTarget* rt, const Annot& a, const PixelSrc& src, bool caret) {
     if (a.pts.empty()) return;
@@ -171,6 +189,9 @@ void Annot_Draw(ID2D1RenderTarget* rt, const Annot& a, const PixelSrc& src, bool
         break;
     case Tool::Text:
         DrawTextAnnot(rt, a, br.Get(), caret);
+        break;
+    case Tool::Stamp:
+        DrawStamp(rt, a, br.Get());
         break;
     default:
         break;

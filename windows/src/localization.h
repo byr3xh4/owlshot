@@ -119,6 +119,9 @@ enum class S : uint16_t {
     ColorPickerSub,
     TipMaximize,
     TipRestore,
+    ToolEmoji,
+    ToolCustomColor,
+    ToolMoreEmoji,
     Count
 };
 
@@ -249,6 +252,9 @@ inline constexpr LocEntry kLoc[] = {
     { S::ColorPickerSub,        L"Copy the HEX color of any pixel",           L"Herhangi bir pikselin HEX rengini kopyala" },
     { S::TipMaximize,           L"Maximize",                                  L"Ekranı kapla" },
     { S::TipRestore,            L"Restore down",                              L"Önceki boyutuna getir" },
+    { S::ToolEmoji,             L"Emoji & stamps",                            L"Emoji ve damgalar" },
+    { S::ToolCustomColor,       L"Custom color…",                             L"Özel renk…" },
+    { S::ToolMoreEmoji,         L"More emoji",                                L"Daha fazla emoji" },
 };
 
 consteval bool LocTableIsComplete() {

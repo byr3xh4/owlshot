@@ -12,6 +12,7 @@
 #include "toast_window.h"
 
 #include <windowsx.h>
+#include <commdlg.h>
 #include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
@@ -35,15 +36,23 @@ constexpr int kMinLevel = 1, kMaxLevel = 24;
 
 enum HandleBits : int { HL = 1, HT = 2, HR = 4, HB = 8 };
 enum class Drag { None, Create, Move, Resize, Draw };
+enum class Pop { None, Color, Emoji };
 enum DockBtn : int {
     DNone = 0,
-    DArrow, DRect, DPen, DHighlighter, DPixelate, DText,  // == Tool values
+    DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp,  // == Tool values
     DColor, DUndo, DOcr, DPin, DSave, DCopy,
     DCancel, DRecord,  // Video mode dock
-    DSwatch0 = 100,
+    DSwatch0 = 100,    // + palette index
+    DCustomColor = 150,
     DWidth0 = 200,
+    DEmoji0 = 300,     // + kStamps index
+    DEmojiMore = 350,
 };
-static_assert(DArrow == static_cast<int>(Tool::Arrow) && DText == static_cast<int>(Tool::Text));
+constexpr int kPaletteCount = static_cast<int>(std::size(kPalette));
+constexpr int kStampCount = static_cast<int>(std::size(kStamps));
+constexpr int kToolCount = DStamp - DArrow + 1;
+static_assert(DArrow == static_cast<int>(Tool::Arrow) && DStamp == static_cast<int>(Tool::Stamp));
+static_assert(DSwatch0 + kPaletteCount <= DCustomColor && DEmoji0 + kStampCount <= DEmojiMore);
 
 struct State {
     HWND hwnd = nullptr;
@@ -56,7 +65,7 @@ struct State {
     ComPtr<ID2D1HwndRenderTarget> rt;
     ComPtr<ID2D1Bitmap> shot;
     ComPtr<ID2D1SolidColorBrush> brush;
-    ComPtr<IDWriteTextFormat> fPill, fHex, fDock, fHint;
+    ComPtr<IDWriteTextFormat> fPill, fHex, fDock, fHint, fEmoji;
     float fontScale = 0.0f;
 
     bool hasSel = false;
@@ -77,7 +86,10 @@ struct State {
     uint32_t color = kPalette[0];
     int level = 4;
     int wheelAcc = 0;
-    bool popover = false;
+    Pop popover = Pop::None;
+    std::wstring stamp = kStamps[0];  // emoji placed by the Stamp tool
+    wchar_t pendingHigh = 0;          // high surrogate of an emoji typed through the system emoji panel
+    COLORREF customColors[16]{};      // ChooseColor's custom slots
     std::vector<Annot> annots;
     Annot cur;
     bool editing = false;
@@ -130,6 +142,13 @@ void EnsureFonts(float s) {
     g.fHex  = gfx::Font(12.5f * s, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     g.fDock = gfx::Font(13.5f * s, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
     g.fHint = gfx::Font(12.5f * s, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
+    g.fEmoji.Reset();
+    if (SUCCEEDED(gfx::DW()->CreateTextFormat(L"Segoe UI Emoji", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                              DWRITE_FONT_STRETCH_NORMAL, 19.0f * s, L"", &g.fEmoji))) {
+        g.fEmoji->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        g.fEmoji->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        g.fEmoji->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
 }
 
 std::wstring HexAt(POINT p) {
@@ -170,7 +189,7 @@ int DockAt(POINT p) {
 bool InRectF(const D2D1_RECT_F& r, POINT p) {
     return r.right > r.left && gfx::Contains(r, static_cast<float>(p.x), static_cast<float>(p.y));
 }
-bool InDockUi(POINT p) { return InRectF(g.dockRect, p) || (g.popover && InRectF(g.popRect, p)); }
+bool InDockUi(POINT p) { return InRectF(g.dockRect, p) || (g.popover != Pop::None && InRectF(g.popRect, p)); }
 
 void Invalidate() {
     if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
@@ -321,6 +340,82 @@ void PasteText() {
     Invalidate();
 }
 
+void PlaceStamp(POINT p) {
+    if (g.stamp.empty()) return;
+    Annot a;
+    a.tool = Tool::Stamp;
+    a.color = g.color;
+    a.width = StrokePx();
+    a.pts = { PF(p) };
+    a.text = g.stamp;
+    g.annots.push_back(std::move(a));
+    Invalidate();
+}
+
+bool IsEmojiJoiner(uint32_t cp) {
+    return cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3;
+}
+
+// Characters typed while the Stamp tool is active (Win + . emoji panel, IME) become the stamp.
+void TypeStampChar(wchar_t ch) {
+    if (IS_HIGH_SURROGATE(ch)) {
+        g.pendingHigh = ch;
+        return;
+    }
+    std::wstring piece;
+    uint32_t cp = ch;
+    if (IS_LOW_SURROGATE(ch)) {
+        if (!g.pendingHigh) return;
+        piece = { g.pendingHigh, ch };
+        cp = 0x10000u + ((static_cast<uint32_t>(g.pendingHigh) - 0xD800u) << 10) + (static_cast<uint32_t>(ch) - 0xDC00u);
+    } else {
+        if (ch < 0x80) return;  // ASCII keys stay shortcuts
+        piece = { ch };
+    }
+    g.pendingHigh = 0;
+    const bool joined = !g.stamp.empty() && g.stamp.back() == 0x200D;
+    if (IsEmojiJoiner(cp) || joined) {
+        if (g.stamp.size() < 32) g.stamp += piece;
+    } else {
+        g.stamp = piece;
+    }
+    g.popover = Pop::None;
+    Invalidate();
+}
+
+// Opens the system emoji panel (Win + .); its pick arrives as WM_CHAR.
+void OpenEmojiPanel() {
+    if (App_Headless()) return;
+    INPUT in[4]{};
+    for (INPUT& i : in) i.type = INPUT_KEYBOARD;
+    in[0].ki.wVk = VK_LWIN;
+    in[1].ki.wVk = VK_OEM_PERIOD;
+    in[2].ki.wVk = VK_OEM_PERIOD;
+    in[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    in[3].ki.wVk = VK_LWIN;
+    in[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    SendInput(4, in, sizeof(INPUT));
+}
+
+// Native color dialog (with RGB fields), opened from the popover's "+".
+void PickCustomColor() {
+    if (App_Headless()) return;
+    CHOOSECOLORW cc{ sizeof(cc) };
+    cc.hwndOwner = g.hwnd;
+    cc.rgbResult = RGB((g.color >> 16) & 0xFF, (g.color >> 8) & 0xFF, g.color & 0xFF);
+    cc.lpCustColors = g.customColors;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ANYCOLOR;
+    if (ChooseColorW(&cc))
+        SetColor((static_cast<uint32_t>(GetRValue(cc.rgbResult)) << 16) | (static_cast<uint32_t>(GetGValue(cc.rgbResult)) << 8) |
+                 GetBValue(cc.rgbResult));
+}
+
+bool InPalette(uint32_t c) {
+    for (uint32_t p : kPalette)
+        if (p == c) return true;
+    return false;
+}
+
 void Undo() {
     if (g.editing) EndText(false);
     else if (!g.annots.empty()) g.annots.pop_back();
@@ -454,6 +549,9 @@ std::wstring TipFor(int id) {
     case DHighlighter: return T(S::ToolHighlighter);
     case DPixelate:    return T(S::ToolPixelate);
     case DText:        return T(S::ToolText);
+    case DStamp:       return T(S::ToolEmoji);
+    case DCustomColor: return T(S::ToolCustomColor);
+    case DEmojiMore:   return std::wstring(T(S::ToolMoreEmoji)) + L"  Win+.";
     case DColor:       return T(S::ToolColor);
     case DUndo:        return std::wstring(T(S::ToolUndo)) + L"  Ctrl+Z";
     case DOcr:         return T(S::OcrTip);
@@ -463,9 +561,11 @@ std::wstring TipFor(int id) {
     }
 }
 
+// Color popover: 6 x 2 palette + custom "+" | widths.
 void DrawPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, float ml, float mr, float mt, float mb) {
-    const float pp = 10.0f * s, sw = 22.0f * s, sg = 8.0f * s, wb = 28.0f * s, sep = 15.0f * s, ph = 44.0f * s;
-    const float pw = pp + 6.0f * sw + 5.0f * sg + sep + 4.0f * wb + pp;
+    const float pp = 10.0f * s, sw = 22.0f * s, sg = 8.0f * s, wb = 28.0f * s, sep = 15.0f * s;
+    const float ph = pp + sw * 2.0f + sg + pp;
+    const float pw = pp + 6.0f * sw + 5.0f * sg + sg + sw + sep + 4.0f * wb + pp;
     const float px = std::clamp((anchor.left + anchor.right) * 0.5f - pw * 0.5f, ml, std::max(ml, mr - pw));
     float py = dock.bottom + 8.0f * s;
     if (py + ph > mb) py = dock.top - 8.0f * s - ph;
@@ -475,21 +575,38 @@ void DrawPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, fl
     gfx::FillRound(g.rt.Get(), pr, 10.0f * s, B(kDockBg));
     gfx::StrokeRound(g.rt.Get(), gfx::Inflate(pr, -0.5f), 9.5f * s, B(kDockBorder), 1.0f);
 
-    const float cy = py + ph * 0.5f;
-    float cx = px + pp;
-    for (int i = 0; i < 6; ++i) {
-        const int id = DSwatch0 + i;
-        const D2D1_RECT_F r = gfx::R(cx, cy - sw * 0.5f, cx + sw, cy + sw * 0.5f);
-        g.dock.emplace_back(r, id);
-        const D2D1_POINT_2F c = gfx::P(cx + sw * 0.5f, cy);
+    auto swatch = [&](float x, float y, int id, uint32_t col, bool selected) {
+        g.dock.emplace_back(gfx::R(x, y, x + sw, y + sw), id);
+        const D2D1_POINT_2F c = gfx::P(x + sw * 0.5f, y + sw * 0.5f);
         const float rad = sw * 0.5f - (g.dockHover == id ? 1.0f : 2.0f) * s;
-        g.rt->FillEllipse(D2D1::Ellipse(c, rad, rad), B(kPalette[i]));
-        if (g.color == kPalette[i]) g.rt->DrawEllipse(D2D1::Ellipse(c, rad + 3.0f * s, rad + 3.0f * s), B(theme::Text), 1.5f * s);
-        cx += sw + (i < 5 ? sg : 0.0f);
+        g.rt->FillEllipse(D2D1::Ellipse(c, rad, rad), B(col));
+        if (col == 0x111111) g.rt->DrawEllipse(D2D1::Ellipse(c, rad, rad), B(0xFFFFFF, 0.35f), 1.0f);  // black on the dark popover
+        if (selected) g.rt->DrawEllipse(D2D1::Ellipse(c, rad + 3.0f * s, rad + 3.0f * s), B(theme::Text), 1.5f * s);
+        return c;
+    };
+    for (int i = 0; i < kPaletteCount; ++i) {
+        const float x = px + pp + static_cast<float>(i % 6) * (sw + sg);
+        const float y = py + pp + static_cast<float>(i / 6) * (sw + sg);
+        swatch(x, y, DSwatch0 + i, kPalette[i], g.color == kPalette[i]);
     }
+    // "+": custom color (shows the current custom color once one is picked).
+    float cx = px + pp + 6.0f * (sw + sg);
+    {
+        const bool custom = !InPalette(g.color);
+        const float y = py + (ph - sw) * 0.5f;
+        const bool hot = g.dockHover == DCustomColor;
+        const D2D1_POINT_2F c = swatch(cx, y, DCustomColor, custom ? g.color : (hot ? kDockHot : 0x2A2C32), custom);
+        const float a = 5.0f * s;
+        const uint32_t plus = custom ? ((((g.color >> 16) & 0xFF) * 3 + ((g.color >> 8) & 0xFF) * 6 + (g.color & 0xFF)) / 10 > 140 ? 0x111111 : 0xFFFFFF)
+                                     : (hot ? theme::AccentHi : theme::IconFg);
+        g.rt->DrawLine(gfx::P(c.x - a, c.y), gfx::P(c.x + a, c.y), B(plus), 1.6f * s);
+        g.rt->DrawLine(gfx::P(c.x, c.y - a), gfx::P(c.x, c.y + a), B(plus), 1.6f * s);
+    }
+    cx += sw;
     const float lx = cx + sep * 0.5f;
     g.rt->DrawLine(gfx::P(lx, py + 10.0f * s), gfx::P(lx, py + ph - 10.0f * s), B(kDockBorder), 1.0f);
     cx += sep;
+    const float cy = py + ph * 0.5f;
     for (int i = 0; i < 4; ++i) {
         const int id = DWidth0 + i;
         const D2D1_RECT_F r = gfx::R(cx, cy - wb * 0.5f, cx + wb, cy + wb * 0.5f);
@@ -505,6 +622,44 @@ void DrawPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, fl
     }
 }
 
+// Emoji popover: 10 popular stamps | "..." (system emoji panel).
+void DrawEmojiPopover(float s, const D2D1_RECT_F& anchor, const D2D1_RECT_F& dock, float ml, float mr, float mt, float mb) {
+    const float pp = 8.0f * s, eb = 34.0f * s, sep = 13.0f * s, ph = pp + eb + pp;
+    const float pw = pp + static_cast<float>(kStampCount) * eb + sep + eb + pp;
+    const float px = std::clamp((anchor.left + anchor.right) * 0.5f - pw * 0.5f, ml, std::max(ml, mr - pw));
+    float py = dock.bottom + 8.0f * s;
+    if (py + ph > mb) py = dock.top - 8.0f * s - ph;
+    py = std::max(py, mt);
+    const D2D1_RECT_F pr = gfx::R(px, py, px + pw, py + ph);
+    g.popRect = pr;
+    gfx::FillRound(g.rt.Get(), pr, 10.0f * s, B(kDockBg));
+    gfx::StrokeRound(g.rt.Get(), gfx::Inflate(pr, -0.5f), 9.5f * s, B(kDockBorder), 1.0f);
+
+    float cx = px + pp;
+    const float by = py + pp;
+    for (int i = 0; i < kStampCount; ++i) {
+        const int id = DEmoji0 + i;
+        const D2D1_RECT_F r = gfx::R(cx, by, cx + eb, by + eb);
+        g.dock.emplace_back(r, id);
+        if (g.stamp == kStamps[i]) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(theme::Accent, 0.16f));
+        else if (g.dockHover == id) gfx::FillRound(g.rt.Get(), r, 8.0f * s, B(kDockHot));
+        if (g.fEmoji)
+            g.rt->DrawText(kStamps[i], static_cast<UINT32>(wcslen(kStamps[i])), g.fEmoji.Get(), r, B(theme::Text),
+                           D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        cx += eb;
+    }
+    const float lx = cx + sep * 0.5f;
+    g.rt->DrawLine(gfx::P(lx, py + 10.0f * s), gfx::P(lx, py + ph - 10.0f * s), B(kDockBorder), 1.0f);
+    cx += sep;
+    const D2D1_RECT_F more = gfx::R(cx, by, cx + eb, by + eb);
+    g.dock.emplace_back(more, DEmojiMore);
+    const bool hot = g.dockHover == DEmojiMore;
+    if (hot) gfx::FillRound(g.rt.Get(), more, 8.0f * s, B(kDockHot));
+    const float my = (more.top + more.bottom) * 0.5f, mx = (more.left + more.right) * 0.5f, d = 2.0f * s;
+    for (int i = -1; i <= 1; ++i)
+        g.rt->FillEllipse(D2D1::Ellipse(gfx::P(mx + static_cast<float>(i) * 6.0f * s, my), d, d), B(hot ? theme::AccentHi : theme::IconFg));
+}
+
 void DrawDock(float s) {
     g.dock.clear();
     g.dockRect = D2D1_RECT_F{};
@@ -514,7 +669,7 @@ void DrawDock(float s) {
     const float pad = 6.0f * s, btn = 36.0f * s, gap = 4.0f * s, sep = 13.0f * s, h = 48.0f * s;
     const std::wstring copyText = T(S::OvCopy);
     const float copyW = gfx::TextWidth(g.fDock.Get(), copyText) + 52.0f * s;
-    const float w = pad + btn * 7.0f + sep + btn * 4.0f + gap + copyW + pad;
+    const float w = pad + btn * static_cast<float>(kToolCount + 1) + sep + btn * 4.0f + gap + copyW + pad;
 
     RECT mon = MonitorRect(SelCenter());
     const float ml = static_cast<float>(mon.left) + 8.0f * s, mr = static_cast<float>(mon.right) - 8.0f * s;
@@ -553,18 +708,21 @@ void DrawDock(float s) {
         cx += sep;
     };
 
-    static constexpr Icon kToolIcons[6] = { Icon::Arrow, Icon::Square, Icon::Pen, Icon::Highlighter, Icon::Pixelate, Icon::Text };
-    for (int i = 0; i < 6; ++i) {
+    static constexpr Icon kToolIcons[kToolCount] = { Icon::Arrow, Icon::Square, Icon::Pen, Icon::Highlighter,
+                                                     Icon::Pixelate, Icon::Text, Icon::Smiley };
+    D2D1_RECT_F stampBtn{};
+    for (int i = 0; i < kToolCount; ++i) {
         const int id = DArrow + i;
         const bool active = static_cast<int>(g.tool) == id;
         const bool hot = g.dockHover == id;
         const D2D1_RECT_F r = slot(id);
-        background(r, active, hot);
+        if (id == DStamp) stampBtn = r;
+        background(r, active || (id == DStamp && g.popover == Pop::Emoji), hot);
         icon(r, kToolIcons[i], active ? theme::Accent : (hot ? theme::AccentHi : theme::IconFg));
     }
 
     const D2D1_RECT_F colorBtn = slot(DColor);
-    background(colorBtn, g.popover, g.dockHover == DColor);
+    background(colorBtn, g.popover == Pop::Color, g.dockHover == DColor);
     {
         const D2D1_POINT_2F c = gfx::P((colorBtn.left + colorBtn.right) * 0.5f, (colorBtn.top + colorBtn.bottom) * 0.5f);
         const float rad = 7.5f * s;
@@ -598,20 +756,22 @@ void DrawDock(float s) {
     gfx::Text(g.rt.Get(), g.fDock.Get(), copyText, gfx::R(cr.left + 40.0f * s, cr.top, cr.right, cr.bottom), B(0x0B1F17));
     g.dock.emplace_back(cr, DCopy);
 
-    if (g.popover) {
-        DrawPopover(s, colorBtn, dock, ml, mr, mt, mb);
-        return;
-    }
+    if (g.popover == Pop::Color) DrawPopover(s, colorBtn, dock, ml, mr, mt, mb);
+    else if (g.popover == Pop::Emoji) DrawEmojiPopover(s, stampBtn, dock, ml, mr, mt, mb);
+    const bool popOpen = g.popover != Pop::None;
+    if (popOpen && g.dockHover != DCustomColor && g.dockHover != DEmojiMore) return;  // swatches/emoji need no tip
 
-    // Tooltip for the hovered icon button.
+    // Tooltip for the hovered icon button (on the far side of an open popover).
     const std::wstring tip = TipFor(g.dockHover);
     if (tip.empty()) return;
+    const bool popBelow = popOpen && g.popRect.top > dock.top;
     for (auto& d : g.dock) {
         if (d.second != g.dockHover) continue;
         const float tw = gfx::TextWidth(g.fHint.Get(), tip) + 20.0f * s, th = 28.0f * s;
         const float tx = std::clamp((d.first.left + d.first.right) * 0.5f - tw * 0.5f, ml, std::max(ml, mr - tw));
         float ty = dock.top - 8.0f * s - th;
-        if (ty < mt) ty = dock.bottom + 8.0f * s;
+        if (popOpen) ty = popBelow ? g.popRect.bottom + 8.0f * s : g.popRect.top - 8.0f * s - th;
+        else if (ty < mt) ty = dock.bottom + 8.0f * s;
         const D2D1_RECT_F tr = gfx::R(tx, ty, tx + tw, ty + th);
         gfx::FillRound(g.rt.Get(), tr, 6.0f * s, B(kDockBg, 0.97f));
         gfx::StrokeRound(g.rt.Get(), gfx::Inflate(tr, -0.5f), 5.5f * s, B(kDockBorder), 1.0f);
@@ -669,6 +829,19 @@ void DrawVideoDock(float s) {
 }
 
 void DrawBrushPreview() {
+    if (g.tool == Tool::Stamp && InsideSel(g.mouse) && !g.stamp.empty()) {
+        Annot a;
+        a.tool = Tool::Stamp;
+        a.width = StrokePx();
+        a.pts = { PF(g.mouse) };
+        a.text = g.stamp;
+        g.rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                              D2D1::IdentityMatrix(), 0.55f),
+                        nullptr);
+        Annot_Draw(g.rt.Get(), a, Src());
+        g.rt->PopLayer();
+        return;
+    }
     if (g.tool != Tool::Arrow && g.tool != Tool::Rect && g.tool != Tool::Pen && g.tool != Tool::Highlighter) return;
     if (!InsideSel(g.mouse)) return;
     const float w = StrokePx() * (g.tool == Tool::Highlighter ? 3.0f : 1.0f);
@@ -883,20 +1056,36 @@ void ActionPickColor(POINT p) {
 }
 
 void RunDock(int id) {
-    if (id >= DWidth0) {
+    if (id == DEmojiMore) {
+        g.tool = Tool::Stamp;
+        g.popover = Pop::None;
+        OpenEmojiPanel();
+    } else if (id >= DEmoji0) {
+        g.stamp = kStamps[id - DEmoji0];
+        g.tool = Tool::Stamp;
+        g.popover = Pop::None;
+    } else if (id >= DWidth0) {
         SetLevel(kWidths[id - DWidth0]);
-        g.popover = false;
+        g.popover = Pop::None;
+    } else if (id == DCustomColor) {
+        g.popover = Pop::None;
+        Invalidate();
+        PickCustomColor();
     } else if (id >= DSwatch0) {
         SetColor(kPalette[id - DSwatch0]);
-        g.popover = false;
+        g.popover = Pop::None;
+    } else if (id == DStamp) {
+        EndText(true);
+        g.tool = Tool::Stamp;
+        g.popover = g.popover == Pop::Emoji ? Pop::None : Pop::Emoji;
     } else if (id >= DArrow && id <= DText) {
         EndText(true);
         const Tool t = static_cast<Tool>(id);
         g.tool = g.tool == t ? Tool::None : t;
-        g.popover = false;
+        g.popover = Pop::None;
     } else {
         switch (id) {
-        case DColor: g.popover = !g.popover; break;
+        case DColor: g.popover = g.popover == Pop::Color ? Pop::None : Pop::Color; break;
         case DUndo:  Undo(); break;
         case DOcr:   ActionOcr(OcrTarget::Editor); return;
         case DPin:   ActionPin(); return;
@@ -935,12 +1124,14 @@ void OnDown(POINT p) {
         return;
     }
     if (InDockUi(p)) return;  // gaps and padding inside the dock / popover
-    if (g.popover) g.popover = false;
+    g.popover = Pop::None;
 
     if (Annotating() && g.tool != Tool::None) {
         EndText(true);
         if (g.tool == Tool::Text) {
             if (InsideSel(p)) BeginText(p);
+        } else if (g.tool == Tool::Stamp) {
+            if (InsideSel(p)) PlaceStamp(p);
         } else {
             SetCapture(g.hwnd);
             StartStroke(p);
@@ -1052,6 +1243,7 @@ LPCWSTR CursorFor(POINT p) {
     if (DockAt(p)) return IDC_HAND;
     if (InDockUi(p)) return IDC_ARROW;
     if (Annotating() && g.tool == Tool::Text) return InsideSel(p) ? IDC_IBEAM : IDC_ARROW;
+    if (Annotating() && g.tool == Tool::Stamp) return InsideSel(p) ? IDC_HAND : IDC_ARROW;
     if (Annotating() && g.tool != Tool::None) return IDC_CROSS;
     const int m = g.drag == Drag::Resize ? g.handleMask : HandleAt(p);
     if ((m & (HL | HT)) == (HL | HT) || (m & (HR | HB)) == (HR | HB)) return IDC_SIZENWSE;
@@ -1081,8 +1273,8 @@ void OnKey(WPARAM vk) {
     const int step = shift && !ctrl ? 10 : 1;
     switch (vk) {
     case VK_ESCAPE:
-        if (g.popover) {
-            g.popover = false;
+        if (g.popover != Pop::None) {
+            g.popover = Pop::None;
             Invalidate();
         } else {
             Overlay_Close();
@@ -1133,7 +1325,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_RBUTTONUP:
         if (g.editing) EndText(false);
-        else if (g.popover) g.popover = false;
+        else if (g.popover != Pop::None) g.popover = Pop::None;
         else if (g.tool != Tool::None) g.tool = Tool::None;
         else {
             Overlay_Close();
@@ -1165,6 +1357,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_CHAR:
         if (g.editing) TypeChar(static_cast<wchar_t>(wParam));
+        else if (Annotating() && g.tool == Tool::Stamp) TypeStampChar(static_cast<wchar_t>(wParam));
         return 0;
 
     case WM_TIMER:
@@ -1206,7 +1399,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY: {
         KillTimer(hwnd, kTimerCaret);
         DiscardDevice();
-        g.fPill.Reset(); g.fHex.Reset(); g.fDock.Reset(); g.fHint.Reset();
+        g.fPill.Reset(); g.fHex.Reset(); g.fDock.Reset(); g.fHint.Reset(); g.fEmoji.Reset();
         g.fontScale = 0.0f;
         if (g.dib) DeleteObject(g.dib);
         g.dib = nullptr;
@@ -1218,7 +1411,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g.cur = Annot{};
         g.edit = Annot{};
         g.editing = false;
-        g.popover = false;
+        g.popover = Pop::None;
+        g.pendingHigh = 0;
         g.tool = Tool::None;
         g.hwnd = nullptr;
         PostMessageW(App_Host(), WM_APP_OVERLAY_DONE, 0, 0);
@@ -1254,8 +1448,9 @@ bool Overlay_Open(OverlayMode mode) {
     g.drag = Drag::None;
     g.dockHover = DNone;
     g.tool = Tool::None;
-    g.popover = false;
+    g.popover = Pop::None;
     g.editing = false;
+    g.pendingHigh = 0;
     g.wheelAcc = 0;
     g.annots.clear();
     POINT cur;
@@ -1300,7 +1495,7 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
     const Lang savedLang = g_lang.load();
     struct ModeDef { OverlayMode mode; const wchar_t* name; std::vector<int> dock; };
     const ModeDef modes[] = {
-        { OverlayMode::Capture, L"capture", { DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DColor, DUndo, DOcr, DPin, DSave, DCopy } },
+        { OverlayMode::Capture, L"capture", { DArrow, DRect, DPen, DHighlighter, DPixelate, DText, DStamp, DColor, DUndo, DOcr, DPin, DSave, DCopy } },
         { OverlayMode::ColorPicker, L"color-picker", {} },
         { OverlayMode::Video, L"video", { DCancel, DRecord } },
         { OverlayMode::OcrQuick, L"ocr", {} },
@@ -1331,24 +1526,43 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
                 g.annots.push_back(a);
                 a.tool = Tool::Rect;
                 g.annots.push_back(a);
+                a.tool = Tool::Stamp;
+                a.pts.resize(1);
+                a.text = kStamps[0];
+                g.annots.push_back(a);
             }
-            Paint();
-            if (!g.rt || !g.shot) fail(ctx, L"render target / frozen bitmap not created");
-            for (int id : m.dock) {
-                bool found = false;
-                for (auto& d : g.dock) found |= d.second == id;
-                if (!found) fail(ctx, L"dock button missing");
+            // Capture: paint with each popover open (color palette + custom, emoji) and finally with none.
+            std::vector<std::pair<Pop, std::vector<int>>> passes;
+            if (m.mode == OverlayMode::Capture) {
+                std::vector<int> colorIds{ DCustomColor, DWidth0, DWidth0 + 3 };
+                for (int i = 0; i < kPaletteCount; ++i) colorIds.push_back(DSwatch0 + i);
+                std::vector<int> emojiIds{ DEmojiMore };
+                for (int i = 0; i < kStampCount; ++i) emojiIds.push_back(DEmoji0 + i);
+                passes.emplace_back(Pop::Color, std::move(colorIds));
+                passes.emplace_back(Pop::Emoji, std::move(emojiIds));
             }
-            const D2D1_RECT_F vs = gfx::R(0.0f, 0.0f, static_cast<float>(g.vw), static_cast<float>(g.vh));
-            for (size_t i = 0; i < g.dock.size(); ++i) {
-                const D2D1_RECT_F& a = g.dock[i].first;
-                if (a.left < vs.left || a.top < vs.top || a.right > vs.right || a.bottom > vs.bottom) fail(ctx, L"dock outside the screen");
-                for (size_t j = i + 1; j < g.dock.size(); ++j) {
-                    const D2D1_RECT_F& b = g.dock[j].first;
-                    if (std::min(a.right, b.right) - std::max(a.left, b.left) > 0.5f &&
-                        std::min(a.bottom, b.bottom) - std::max(a.top, b.top) > 0.5f)
-                        fail(ctx, L"dock buttons overlap");
+            passes.emplace_back(Pop::None, m.dock);
+            for (auto& [pop, ids] : passes) {
+                g.popover = pop;
+                Paint();
+                if (!g.rt || !g.shot) fail(ctx, L"render target / frozen bitmap not created");
+                for (int id : ids) {
+                    bool found = false;
+                    for (auto& d : g.dock) found |= d.second == id;
+                    if (!found) fail(ctx, pop == Pop::None ? L"dock button missing" : L"popover button missing");
                 }
+                const D2D1_RECT_F vs = gfx::R(0.0f, 0.0f, static_cast<float>(g.vw), static_cast<float>(g.vh));
+                for (size_t i = 0; i < g.dock.size(); ++i) {
+                    const D2D1_RECT_F& a = g.dock[i].first;
+                    if (a.left < vs.left || a.top < vs.top || a.right > vs.right || a.bottom > vs.bottom) fail(ctx, L"dock outside the screen");
+                    for (size_t j = i + 1; j < g.dock.size(); ++j) {
+                        const D2D1_RECT_F& b = g.dock[j].first;
+                        if (std::min(a.right, b.right) - std::max(a.left, b.left) > 0.5f &&
+                            std::min(a.bottom, b.bottom) - std::max(a.top, b.top) > 0.5f)
+                            fail(ctx, L"dock buttons overlap");
+                    }
+                }
+                if (pop != Pop::None && !(g.popRect.right > g.popRect.left)) fail(ctx, L"popover not drawn");
             }
             if (m.mode == OverlayMode::ColorPicker) {
                 const std::wstring hex = HexAt(c);
@@ -1372,7 +1586,7 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
     gfx::SetTextAudit(nullptr, nullptr);
     g_lang.store(savedLang);
     wchar_t line[128];
-    swprintf_s(line, L"  %s overlay: %d opens (capture dock, color picker, video dock, OCR; EN+TR), all released\n",
+    swprintf_s(line, L"  %s overlay: %d opens (capture dock + color/emoji popovers, color picker, video dock, OCR; EN+TR), all released\n",
                ok ? L"ok  " : L"FAIL", runs);
     log += line;
     return ok;

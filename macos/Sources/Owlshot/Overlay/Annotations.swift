@@ -2,7 +2,7 @@ import AppKit
 
 /// Dock tools, in dock order.
 enum AnnotationTool: Int, CaseIterable {
-    case select, arrow, pen, rect, text, highlighter
+    case select, arrow, pen, rect, text, highlighter, stamp
 
     var symbol: String {
         switch self {
@@ -12,6 +12,7 @@ enum AnnotationTool: Int, CaseIterable {
         case .rect: return "rectangle"
         case .text: return "textformat"
         case .highlighter: return "highlighter"
+        case .stamp: return "face.smiling"
         }
     }
 
@@ -23,6 +24,7 @@ enum AnnotationTool: Int, CaseIterable {
         case .rect: return "▭"
         case .text: return "T"
         case .highlighter: return "H"
+        case .stamp: return "☺"
         }
     }
 
@@ -34,6 +36,7 @@ enum AnnotationTool: Int, CaseIterable {
         case .rect: return .toolRect
         case .text: return .toolText
         case .highlighter: return .toolHighlighter
+        case .stamp: return .toolEmoji
         }
     }
 }
@@ -48,9 +51,18 @@ struct Annotation {
     var text = ""
 
     var font: NSFont { .systemFont(ofSize: 12 + width * 2.5, weight: .bold) }
+    /// Emoji stamps: 1.8 × the text size (Windows `Annot_StampSize`), Apple Color Emoji glyphs.
+    var stampFont: NSFont { .systemFont(ofSize: (12 + width * 2.5) * 1.8) }
 
     private var textAttributes: [NSAttributedString.Key: Any] {
-        [.font: font, .foregroundColor: color]
+        [.font: tool == .stamp ? stampFont : font, .foregroundColor: color]
+    }
+
+    /// Stamp rect, centred on its point.
+    private var stampRect: CGRect {
+        guard let center = points.first else { return .zero }
+        let size = (text as NSString).size(withAttributes: textAttributes)
+        return CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
     }
 
     /// Worth keeping once the drag ends.
@@ -60,13 +72,14 @@ struct Annotation {
             guard points.count == 2 else { return false }
             return hypot(points[1].x - points[0].x, points[1].y - points[0].y) > 3
         case .pen, .highlighter: return points.count > 1
-        case .text: return !text.isEmpty
+        case .text, .stamp: return !text.isEmpty
         case .select: return false
         }
     }
 
     var bounds: CGRect {
         guard let first = points.first else { return .zero }
+        if tool == .stamp { return stampRect }
         if tool == .text {
             let size = ((text.isEmpty ? " " : text) as NSString).size(withAttributes: textAttributes)
             return CGRect(origin: first, size: size)
@@ -92,6 +105,8 @@ struct Annotation {
         switch tool {
         case .select:
             break
+        case .stamp:
+            (text as NSString).draw(at: stampRect.origin, withAttributes: textAttributes)
         case .arrow:
             guard points.count == 2 else { return }
             drawArrow(from: first, to: points[1])

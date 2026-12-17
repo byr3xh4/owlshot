@@ -207,7 +207,16 @@ enum SelfTest {
                 view.testSetMouse(CGPoint(x: 640, y: 400))
                 r.audit("overlay", "\(name) hint \(lang.rawValue)", view)
                 view.testSelect(CGRect(x: 100, y: 50, width: 600, height: 400))
-                if mode == .capture { view.testOpenColors() }
+                if mode == .capture {
+                    view.testOpenEmoji()
+                    r.check("overlay", "emoji popover \(lang.rawValue)", (view.emojiPopover?.buttonCount ?? 0) == Theme.stampEmojis.count + 1,
+                            "\(view.emojiPopover?.buttonCount ?? 0) buttons")
+                    r.audit("overlay", "\(name) emoji popover \(lang.rawValue)", view)
+                    view.testOpenColors()
+                    r.check("overlay", "color popover \(lang.rawValue)",
+                            view.emojiPopover == nil && (view.colorPopover?.buttonCount ?? 0) == Theme.annotationColors.count + 1 + Theme.strokeWidths.count,
+                            "\(Theme.annotationColors.count) colors + custom + \(Theme.strokeWidths.count) widths")
+                }
                 r.audit("overlay", "\(name) dock \(lang.rawValue)", view)
                 if mode == .ocr || mode == .colorPicker {
                     r.check("overlay", "\(name) has no dock \(lang.rawValue)", view.dock == nil && view.hint != nil)
@@ -238,6 +247,10 @@ enum SelfTest {
         view.testAdd(Annotation(tool: .highlighter, color: Theme.annotationColors[1], width: 4,
                                 points: [CGPoint(x: 150, y: 350), CGPoint(x: 350, y: 350)]))
         view.testAdd(Annotation(tool: .text, color: .white, width: 4, points: [CGPoint(x: 150, y: 250)], text: "Owlshot İğ"))
+        let stamp = Annotation(tool: .stamp, color: red, width: 4, points: [CGPoint(x: 600, y: 380)], text: Theme.stampEmojis[0])
+        r.check("overlay", "emoji stamp", stamp.isMeaningful && stamp.bounds.width > 20 && abs(stamp.bounds.midX - 600) < 1,
+                "\(stamp.bounds)")
+        view.testAdd(stamp)
         if let composed = view.composedImage() {
             r.check("overlay", "export at native resolution", composed.width == 1200 && composed.height == 800,
                     "\(composed.width) × \(composed.height) px")

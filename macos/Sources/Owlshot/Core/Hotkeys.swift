@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 
 /// A global shortcut: Carbon virtual key code + Carbon modifier mask.
@@ -10,28 +11,37 @@ struct Hotkey: Codable, Equatable, Hashable {
     static let shift = UInt32(shiftKey)
     static let option = UInt32(optionKey)
     static let control = UInt32(controlKey)
-    static let modifierMask = command | shift | option | control
+    /// Fn / Globe (Carbon `kEventKeyModifierFnBit`). macOS only: on Windows the keyboard firmware handles Fn.
+    /// Carbon `RegisterEventHotKey` ignores it, so Fn shortcuts go through an `NSEvent` monitor instead.
+    static let function = UInt32(1 << 17)
+    static let modifierMask = command | shift | option | control | function
+    /// Fn / Globe pressed and released on its own.
+    static let fnAlone = Hotkey(keyCode: UInt32(kVK_Function), modifiers: function)
 
     init(keyCode: UInt32, modifiers: UInt32) {
         self.keyCode = keyCode
         self.modifiers = modifiers & Hotkey.modifierMask
     }
 
-    /// Shortcut from a key press; nil for keys without a name, or a plain key without ⌘/⌃/⌥ (function keys excepted).
+    /// Shortcut from a key press; nil for keys without a name, or a plain key without ⌘/⌃/⌥/Fn (function keys excepted).
     init?(event: NSEvent) {
-        self.init(keyCode: UInt32(event.keyCode), modifiers: Hotkey.carbonModifiers(event.modifierFlags))
+        self.init(keyCode: UInt32(event.keyCode), modifiers: Hotkey.carbonModifiers(event.modifierFlags, keyCode: Int(event.keyCode)))
         guard isValid else { return nil }
     }
 
+    var usesFn: Bool { modifiers & Hotkey.function != 0 }
+
     var isValid: Bool {
+        if self == Hotkey.fnAlone { return true }
         guard Hotkey.keyNames[Int(keyCode)] != nil else { return false }
-        let strong = modifiers & (Hotkey.command | Hotkey.option | Hotkey.control) != 0
+        let strong = modifiers & (Hotkey.command | Hotkey.option | Hotkey.control | Hotkey.function) != 0
         return strong || Hotkey.functionKeys.contains(Int(keyCode))
     }
 
-    /// "⌃⇧4" (Apple's modifier order).
+    /// "⌃⇧4" (Apple's modifier order), "🌐⇧A" with Fn, "🌐 Fn" for Fn alone.
     var display: String {
-        Hotkey.modifierSymbols(modifiers) + (Hotkey.keyNames[Int(keyCode)] ?? "?")
+        if self == Hotkey.fnAlone { return "🌐 Fn" }
+        return Hotkey.modifierSymbols(modifiers) + (Hotkey.keyNames[Int(keyCode)] ?? "?")
     }
 
     /// Key equivalent for an `NSMenuItem`, when the key is a single printable character.
@@ -42,11 +52,13 @@ struct Hotkey: Codable, Equatable, Hashable {
         if modifiers & Hotkey.shift != 0 { flags.insert(.shift) }
         if modifiers & Hotkey.option != 0 { flags.insert(.option) }
         if modifiers & Hotkey.control != 0 { flags.insert(.control) }
+        if modifiers & Hotkey.function != 0 { flags.insert(.function) }
         return (name.lowercased(), flags)
     }
 
     static func modifierSymbols(_ mods: UInt32) -> String {
         var s = ""
+        if mods & function != 0 { s += "🌐" }
         if mods & control != 0 { s += "⌃" }
         if mods & option != 0 { s += "⌥" }
         if mods & shift != 0 { s += "⇧" }
@@ -54,14 +66,23 @@ struct Hotkey: Codable, Equatable, Hashable {
         return s
     }
 
-    static func carbonModifiers(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+    /// Carbon mask for `flags`. Fn is included only for `keyCode`s that do not set it by themselves
+    /// (arrows, F-keys, Home/End… always carry `.function`, so Fn cannot be told apart on them).
+    static func carbonModifiers(_ flags: NSEvent.ModifierFlags, keyCode: Int? = nil) -> UInt32 {
         var m: UInt32 = 0
         if flags.contains(.command) { m |= command }
         if flags.contains(.shift) { m |= shift }
         if flags.contains(.option) { m |= option }
         if flags.contains(.control) { m |= control }
+        if flags.contains(.function), let keyCode, !implicitFnKeys.contains(keyCode) { m |= function }
         return m
     }
+
+    /// Keys whose events always carry `.function`, Fn held or not.
+    static let implicitFnKeys: Set<Int> = functionKeys.union([
+        kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown,
+        kVK_ForwardDelete, kVK_Help, kVK_Function,
+    ])
 
     static let functionKeys: Set<Int> = [
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
@@ -163,6 +184,11 @@ final class HotkeyCenter {
     var onHotkey: ((HotkeyAction) -> Void)?
     private var registered: [UInt32: (ref: EventHotKeyRef, action: HotkeyAction)] = [:]
     private var handler: EventHandlerRef?
+    /// Fn / Globe shortcuts (Carbon cannot bind them): matched by `NSEvent` monitors.
+    private var fnHotkeys: [Hotkey: HotkeyAction] = [:]
+    private var fnMonitors: [Any] = []
+    /// Fn went down with no other modifier and no key has been pressed since.
+    private var fnArmed = false
 
     /// Registers every valid shortcut. Returns the actions that could not be bound: duplicates, combos
     /// macOS reserves (System Settings › Keyboard Shortcuts) and combos `RegisterEventHotKey` refuses.
@@ -178,11 +204,22 @@ final class HotkeyCenter {
                 failed.append(action)
                 continue
             }
+            if hotkey.usesFn {
+                fnHotkeys[hotkey] = action
+                continue
+            }
             let id = UInt32(index + 1)
             if let ref = HotkeyCenter.register(hotkey, id: id) {
                 registered[id] = (ref, action)
             } else {
                 failed.append(action)
+            }
+        }
+        if !fnHotkeys.isEmpty {
+            installFnMonitors()
+            // A global key monitor only sees other apps' keys once Accessibility is granted.
+            if !HotkeyCenter.accessibilityTrusted(prompt: !AppEnv.headless) {
+                failed.append(contentsOf: HotkeyAction.allCases.filter { fnHotkeys.values.contains($0) })
             }
         }
         return failed
@@ -191,9 +228,61 @@ final class HotkeyCenter {
     func uninstall() {
         for entry in registered.values { _ = UnregisterEventHotKey(entry.ref) }
         registered.removeAll()
+        for monitor in fnMonitors { NSEvent.removeMonitor(monitor) }
+        fnMonitors.removeAll()
+        fnHotkeys.removeAll()
+        fnArmed = false
     }
 
-    var isInstalled: Bool { !registered.isEmpty }
+    var isInstalled: Bool { !registered.isEmpty || !fnHotkeys.isEmpty }
+
+    static func accessibilityTrusted(prompt: Bool) -> Bool {
+        let key = "AXTrustedCheckOptionPrompt" as CFString
+        return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
+    }
+
+    private func installFnMonitors() {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
+            MainActor.assumeIsolated { _ = HotkeyCenter.shared.handleFn(event) }
+        }) {
+            fnMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
+            let consumed = MainActor.assumeIsolated { HotkeyCenter.shared.handleFn(event) }
+            return consumed ? nil : event
+        }) {
+            fnMonitors.append(local)
+        }
+    }
+
+    /// True when `event` fired an Fn shortcut.
+    private func handleFn(_ event: NSEvent) -> Bool {
+        if event.type == .flagsChanged {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if Int(event.keyCode) == kVK_Function {
+                if mods.contains(.function) {
+                    fnArmed = mods.subtracting(.function).intersection([.command, .shift, .option, .control]).isEmpty
+                } else if fnArmed {
+                    fnArmed = false
+                    if let action = fnHotkeys[Hotkey.fnAlone] {
+                        onHotkey?(action)
+                        return true
+                    }
+                }
+            } else {
+                fnArmed = false
+            }
+            return false
+        }
+        fnArmed = false
+        guard event.type == .keyDown, !event.isARepeat else { return false }
+        let hotkey = Hotkey(keyCode: UInt32(event.keyCode),
+                            modifiers: Hotkey.carbonModifiers(event.modifierFlags, keyCode: Int(event.keyCode)))
+        guard hotkey.usesFn, let action = fnHotkeys[hotkey] else { return false }
+        onHotkey?(action)
+        return true
+    }
 
     fileprivate func fire(_ id: UInt32) {
         guard let action = registered[id]?.action else { return }
@@ -213,8 +302,9 @@ final class HotkeyCenter {
         return status == OSStatus(noErr) ? ref : nil
     }
 
-    /// Registers and immediately releases `hotkey` (selftest).
+    /// Registers and immediately releases `hotkey` (selftest). Fn shortcuts use an event monitor: always possible.
     static func canRegister(_ hotkey: Hotkey) -> Bool {
+        if hotkey.usesFn { return true }
         guard let ref = register(hotkey, id: 99) else { return false }
         _ = UnregisterEventHotKey(ref)
         return true
@@ -222,6 +312,7 @@ final class HotkeyCenter {
 
     /// True when an enabled macOS symbolic hotkey (screenshots, Spotlight, Mission Control...) uses `hotkey`.
     static func isReservedBySystem(_ hotkey: Hotkey) -> Bool {
+        if hotkey.usesFn { return false }
         var array: Unmanaged<CFArray>?
         guard CopySymbolicHotKeys(&array) == OSStatus(noErr),
               let list = array?.takeRetainedValue() as? [[String: Any]] else { return false }
@@ -264,6 +355,8 @@ private func owlHotkeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?, 
 final class HotkeyRecorder {
     private var monitor: Any?
     private var completion: ((Hotkey?) -> Void)?
+    /// Fn / Globe is held on its own: releasing it records the standalone Fn shortcut.
+    private var fnAlone = false
     /// Live modifier preview ("⌃⇧…") while keys are held.
     var onPreview: ((String) -> Void)?
 
@@ -272,6 +365,7 @@ final class HotkeyRecorder {
     func begin(_ completion: @escaping (Hotkey?) -> Void) {
         cancel()
         self.completion = completion
+        fnAlone = false
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             let consumed = MainActor.assumeIsolated { self?.handle(event) ?? false }
             return consumed ? nil : event
@@ -284,9 +378,23 @@ final class HotkeyRecorder {
 
     private func handle(_ event: NSEvent) -> Bool {
         if event.type == .flagsChanged {
-            onPreview?(Hotkey.modifierSymbols(Hotkey.carbonModifiers(event.modifierFlags)) + "…")
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            var carbon = Hotkey.carbonModifiers(mods)
+            if mods.contains(.function) { carbon |= Hotkey.function }
+            if Int(event.keyCode) == kVK_Function {
+                if mods.contains(.function) {
+                    fnAlone = carbon == Hotkey.function
+                } else if fnAlone {
+                    finish(Hotkey.fnAlone, notify: true)
+                    return true
+                }
+            } else {
+                fnAlone = false
+            }
+            onPreview?(Hotkey.modifierSymbols(carbon) + "…")
             return false
         }
+        fnAlone = false
         if Int(event.keyCode) == kVK_Escape {
             finish(nil, notify: true)
         } else if let hotkey = Hotkey(event: event) {
