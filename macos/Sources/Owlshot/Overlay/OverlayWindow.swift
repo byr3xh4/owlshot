@@ -40,6 +40,8 @@ final class OverlayController {
     private(set) var panels: [OverlayPanel] = []
     private var completion: ((OverlayResult) -> Void)?
     private var capturing = false
+    /// App that was in front before the overlay; it gets focus back when the capture is cancelled.
+    private var previousApp: NSRunningApplication?
     var settings = OverlaySettings(saveFolder: AppConfig.defaultSaveFolder, copyOnSave: true)
 
     var isOpen: Bool { !panels.isEmpty || capturing }
@@ -49,19 +51,25 @@ final class OverlayController {
         guard !isOpen else { return }
         let screens = NSScreen.screens
         let targets = screens.compactMap { $0.captureTarget }
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        // Smart detect: window rects scanned once, together with the frozen capture (zero lag while hovering).
+        let windows = mode == .colorPicker ? [] : WindowList.visibleWindows()
         capturing = true
         ScreenCapture.snapshot(targets) { [weak self] images in
-            self?.present(mode: mode, screens: screens, images: images, completion: completion)
+            self?.present(mode: mode, screens: screens, images: images, windows: windows, completion: completion)
         }
     }
 
     private func present(mode: OverlayMode, screens: [NSScreen], images: [CGDirectDisplayID: CGImage],
-                         completion: @escaping (OverlayResult) -> Void) {
+                         windows: [CGRect], completion: @escaping (OverlayResult) -> Void) {
         capturing = false
         self.completion = completion
+        let primaryHeight = screens.first?.frame.height ?? 0
         for screen in screens {
             guard let id = screen.displayID, let image = images[id] else { continue }
             let panel = OverlayPanel(frame: screen.frame, image: image, displayID: id, mode: mode, controller: self)
+            panel.overlay.windowRects = WindowList.local(windows, screenFrame: screen.frame, primaryHeight: primaryHeight)
             panels.append(panel)
         }
         guard !panels.isEmpty else {
@@ -72,8 +80,10 @@ final class OverlayController {
         let mouse = NSEvent.mouseLocation
         for panel in panels { panel.orderFrontRegardless() }
         let key = panels.first { NSMouseInRect(mouse, $0.frame, false) } ?? panels[0]
-        key.makeKey()
+        // Non-activating panel: it takes keys and the very first click even if macOS declines the activation above.
+        key.makeKeyAndOrderFront(nil)
         key.makeFirstResponder(key.overlay)
+        key.overlay.updateHover(key.overlay.convert(key.convertPoint(fromScreen: mouse), from: nil))
     }
 
     /// Hidden overlay over a synthetic capture (selftest).
@@ -93,12 +103,19 @@ final class OverlayController {
 
     func finish(_ result: OverlayResult) {
         let done = completion
+        let previous = previousApp
         close()
+        if case .cancelled = result, let previous, !previous.isTerminated {
+            // Esc / right-click: back to the menu bar, focus stays with the app the user was in (no main window).
+            NSApp.yieldActivation(to: previous)
+            _ = previous.activate(options: [])
+        }
         done?(result)
     }
 
     func close() {
         completion = nil
+        previousApp = nil
         for panel in panels {
             panel.overlay.teardown()
             panel.orderOut(nil)
@@ -113,14 +130,16 @@ final class OverlayController {
 }
 
 /// Borderless full-screen window above everything (including the menu bar).
-final class OverlayPanel: NSWindow {
+final class OverlayPanel: NSPanel {
     let overlay: OverlayView
 
     init(frame: CGRect, image: CGImage, displayID: CGDirectDisplayID, mode: OverlayMode, controller: OverlayController) {
         overlay = OverlayView(frame: NSRect(origin: .zero, size: frame.size), image: image, displayID: displayID,
                               screenFrame: frame, mode: mode, controller: controller)
-        super.init(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
         level = .screenSaver
         isOpaque = true
         backgroundColor = .black
@@ -139,6 +158,8 @@ final class OverlayPanel: NSWindow {
 final class OverlayView: NSView, AnnotationDockDelegate {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    /// The first click draws / selects right away instead of only activating the overlay.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     let image: CGImage
     let displayID: CGDirectDisplayID
@@ -162,6 +183,13 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     private(set) var emojiPicker: EmojiPicker?
     private(set) var hint: RoundedBox?
     private var draft: Annotation?
+    /// Smart detect: other apps' windows on this display (view coordinates, front to back), the window or inner box
+    /// under the pointer, the lazily rendered 1 pt/px detector and inner boxes found so far per 8 pt cell.
+    var windowRects: [CGRect] = []
+    private(set) var hover: CGRect?
+    private var detector: BoxDetector?
+    private var detectorTried = false
+    private var boxCache: [Int: CGRect] = [:]
     private var editingText: Int?
     private var mouse: CGPoint?
     private var currentColor = Theme.annotationColors[0]
@@ -313,6 +341,37 @@ final class OverlayView: NSView, AnnotationDockDelegate {
         sticker = nil
         hint?.removeFromSuperview()
         hint = nil
+        windowRects = []
+        hover = nil
+        detector = nil
+        detectorTried = false
+        boxCache = [:]
+    }
+
+    /// True once teardown released every smart-detect buffer (selftest).
+    var smartDetectReleased: Bool { windowRects.isEmpty && hover == nil && detector == nil && boxCache.isEmpty }
+
+    /// Highlights the window, or a receipt / card / dialog inside it, under `p` (before any selection).
+    func updateHover(_ p: CGPoint) {
+        hover = nil
+        guard mode != .colorPicker, selection == nil,
+              let window = windowRects.first(where: { $0.contains(p) }) else { return }
+        if detector == nil && !detectorTried {
+            detectorTried = true
+            detector = BoxDetector(image: image, size: bounds.size)
+        }
+        let cx = Int(p.x) / 8, cy = Int(p.y) / 8
+        let key = cy << 16 | cx
+        let box: CGRect
+        if let cached = boxCache[key] {
+            box = cached
+        } else {
+            if boxCache.count > 8192 { boxCache.removeAll() }
+            box = detector?.detect(at: CGPoint(x: cx * 8 + 4, y: cy * 8 + 4), in: window) ?? .null
+            boxCache[key] = box
+        }
+        hover = !box.isNull && box.contains(p) ? box : window
+        needsDisplay = true
     }
 
     // MARK: Mouse
@@ -329,7 +388,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        mouse = convert(event.locationInWindow, from: nil)
+        let p = convert(event.locationInWindow, from: nil)
+        mouse = p
+        if selection == nil { updateHover(p) }
         needsDisplay = true
     }
 
@@ -355,6 +416,7 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             return
         }
         guard let sel = selection else {
+            updateHover(p)   // a click without a mouse move still selects what is under the pointer
             beginSelecting(at: p)
             return
         }
@@ -466,8 +528,9 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             if let sel = selection, sel.width >= 4, sel.height >= 4 {
                 selection = sel.integral.intersection(bounds)
             } else {
-                selection = bounds   // a click takes the whole display
+                selection = hover ?? bounds   // a click takes the highlighted window / box, else the whole display
             }
+            hover = nil
             drag = .none
             if mode == .ocr {
                 finishOCR()
@@ -1007,6 +1070,18 @@ final class OverlayView: NSView, AnnotationDockDelegate {
             border.stroke()
             drawHandles(sel)
             drawSizePill(sel)
+        } else if let h = hover {
+            // Smart-detect highlight: dim around it, translucent coral fill + crisp border.
+            let shade = NSBezierPath(rect: bounds)
+            shade.append(NSBezierPath(rect: h))
+            shade.windingRule = .evenOdd
+            shade.fill()
+            Theme.coral.withAlphaComponent(0.10).setFill()
+            NSBezierPath(rect: h).fill()
+            let border = NSBezierPath(rect: h.insetBy(dx: 1, dy: 1))
+            border.lineWidth = 2
+            Theme.coral.setStroke()
+            border.stroke()
         } else {
             NSBezierPath(rect: bounds).fill()
         }
@@ -1133,6 +1208,12 @@ final class OverlayView: NSView, AnnotationDockDelegate {
     }
 
     func testRelease() {
+        endDrag()
+    }
+
+    /// Single click (press + release without a drag) at `p`.
+    func testClick(_ p: CGPoint) {
+        press(p, clickCount: 1, shift: false)
         endDrag()
     }
 

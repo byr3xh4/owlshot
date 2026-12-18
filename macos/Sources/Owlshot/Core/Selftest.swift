@@ -442,6 +442,10 @@ enum SelfTest {
         controller.close()
         r.check("overlay", "overlay windows released", controller.panels.isEmpty)
         r.check("overlay", "emoji catalog + GIF frames released with the overlay", !EmojiCatalog.isLoaded)
+        smartDetect(r, controller: controller)
+        let smiley = UIFactory.symbol(AnnotationTool.stamp.symbol, size: 14, color: Theme.icon)
+        r.check("overlay", "emoji tool icon (custom smiley)", AnnotationTool.stamp.symbol == UIFactory.smileyName && (smiley?.size.width ?? 0) > 0,
+                "\(smiley?.size ?? .zero)")
         try? FileManager.default.removeItem(atPath: controller.settings.saveFolder)
     }
 
@@ -784,6 +788,43 @@ enum SelfTest {
 
     private final class CountBox: @unchecked Sendable {
         var value = 0
+    }
+
+    /// Smart detect (Windows: same check): window-rect cache, receipt box, hover + single-click select, all freed on close.
+    private static func smartDetect(_ r: Report, controller: OverlayController) {
+        let screenFrame = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let local = WindowList.local(WindowList.visibleWindows(), screenFrame: screenFrame, primaryHeight: screenFrame.height)
+        let size = CGRect(origin: .zero, size: screenFrame.size)
+        r.check("overlay", "smart detect: window-rect cache", local.allSatisfy { !$0.isEmpty && size.contains($0) },
+                "\(local.count) windows on the main display")
+        // 800 × 500 pt display at 2×: grey window, white receipt with a 1 pt border and short "text" strokes inside.
+        guard let image = makeImage(width: 1600, height: 1000, draw: { ctx in
+            ctx.setFillColor(NSColor(hex: 0xF0F0F0).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 1000))
+            ctx.setFillColor(NSColor(hex: 0x808080).cgColor)
+            ctx.fill(CGRect(x: 400, y: 380, width: 480, height: 320))   // view (200, 150) 240 × 160 pt
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(x: 402, y: 382, width: 476, height: 316))
+            ctx.setFillColor(NSColor(hex: 0x202020).cgColor)
+            for i in 0..<12 { ctx.fill(CGRect(x: 460 + i * 28, y: 560, width: 4, height: 24)) }
+        }) else {
+            r.check("overlay", "smart detect: receipt box", false, "no image")
+            return
+        }
+        let view = controller.makeTestPanel(image: image, frame: CGRect(x: 0, y: 0, width: 800, height: 500), mode: .capture).overlay
+        let window = CGRect(x: 100, y: 50, width: 600, height: 400)
+        let box = CGRect(x: 200, y: 150, width: 240, height: 160)
+        view.windowRects = [window]
+        view.updateHover(CGPoint(x: 323, y: 265))
+        let found = view.hover ?? .null
+        let near = abs(found.minX - box.minX) <= 2 && abs(found.minY - box.minY) <= 2 && abs(found.maxX - box.maxX) <= 2 && abs(found.maxY - box.maxY) <= 2
+        r.check("overlay", "smart detect: receipt box", near, "\(found)")
+        view.updateHover(CGPoint(x: 120, y: 70))
+        r.check("overlay", "smart detect: window outside the box", view.hover == window, "\(view.hover ?? .null)")
+        view.testClick(CGPoint(x: 120, y: 70))
+        r.check("overlay", "smart detect: single click selects the highlight", view.selection == window, "\(view.selection ?? .null)")
+        controller.close()
+        r.check("overlay", "smart detect: cache cleared on close", view.smartDetectReleased && controller.panels.isEmpty)
     }
 
     // MARK: Helpers

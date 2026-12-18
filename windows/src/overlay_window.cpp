@@ -17,11 +17,13 @@
 #include <commdlg.h>
 #include <shellscalingapi.h>
 #include <psapi.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cwchar>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -31,6 +33,7 @@ constexpr wchar_t kClass[] = L"Owlshot.Overlay";
 constexpr int kLoupeCells = 31;  // odd so one cell sits exactly under the cursor
 constexpr int kLoupeZoom = 4;
 constexpr UINT_PTR kTimerCaret = 1;
+constexpr UINT_PTR kTimerFocus = 2;  // re-checks foreground right after opening (LL-hook hotkeys carry no foreground right)
 constexpr uint32_t kDockBg = 0x18191C;
 constexpr uint32_t kDockBorder = 0x2A2C32;
 constexpr uint32_t kDockHot = 0x26282E;
@@ -121,6 +124,16 @@ struct State {
     bool editing = false;
     Annot edit;
     bool caretOn = true;
+
+    // Smart detect: visible top-level windows (client coords, front to back) scanned once at open, the
+    // window / inner box under the cursor, and inner boxes found so far keyed by 8 px cell.
+    std::vector<RECT> winRects;
+    bool winScanned = false;
+    bool hasHover = false;
+    RECT hover{};
+    std::unordered_map<uint32_t, RECT> boxCache;
+    HWND prevFg = nullptr;   // app that was in front before the overlay; gets focus back on cancel
+    bool cancelled = false;  // Esc / right-click / Cancel: the host must not bring the main window back
 };
 
 State g;
@@ -698,21 +711,164 @@ void FinishStroke() {
     g.cur = Annot{};
 }
 
+// ---------------------------------------------------------------- smart detect (windows + inner boxes)
+
+bool SmartDetect() { return g.mode != OverlayMode::ColorPicker; }
+
+BOOL CALLBACK CollectWindow(HWND w, LPARAM) {
+    if (g.winRects.size() >= 512 || !IsWindowVisible(w) || IsIconic(w)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == GetCurrentProcessId()) return TRUE;
+    const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (ex & WS_EX_TRANSPARENT) return TRUE;
+    if (ex & WS_EX_LAYERED) {
+        BYTE alpha = 255;
+        DWORD flags = 0;
+        if (GetLayeredWindowAttributes(w, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return TRUE;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return TRUE;
+    wchar_t cls[16]{};
+    if (GetClassNameW(w, cls, 16) && (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0)) return TRUE;  // desktop
+    RECT r{};
+    if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) && !GetWindowRect(w, &r)) return TRUE;
+    OffsetRect(&r, -g.vx, -g.vy);
+    const RECT full{ 0, 0, g.vw, g.vh };
+    RECT c{};
+    if (!IntersectRect(&c, &r, &full) || c.right - c.left < 24 || c.bottom - c.top < 24) return TRUE;
+    g.winRects.push_back(c);
+    return TRUE;
+}
+
+void ScanWindows() {
+    g.winRects.clear();
+    g.boxCache.clear();
+    g.hasHover = false;
+    if (SmartDetect()) EnumWindows(CollectWindow, 0);  // EnumWindows walks the Z-order top to bottom
+    g.winScanned = true;
+}
+
+void ClearSmartDetect() {
+    std::vector<RECT>().swap(g.winRects);
+    std::unordered_map<uint32_t, RECT>().swap(g.boxCache);
+    g.winScanned = false;
+    g.hasHover = false;
+    g.hover = RECT{};
+}
+
+constexpr int kEdgeDiff = 30;  // summed |dR|+|dG|+|dB| that counts as an edge
+constexpr int kMinLine = 40;   // a box side must be a straight edge at least this long (rejects text glyphs)
+
+bool Differs(uint32_t a, uint32_t b) {
+    const int dr = std::abs(static_cast<int>((a >> 16) & 0xFF) - static_cast<int>((b >> 16) & 0xFF));
+    const int dg = std::abs(static_cast<int>((a >> 8) & 0xFF) - static_cast<int>((b >> 8) & 0xFF));
+    const int db = std::abs(static_cast<int>(a & 0xFF) - static_cast<int>(b & 0xFF));
+    return dr + dg + db >= kEdgeDiff;
+}
+uint32_t Px(int x, int y) { return g.bits[static_cast<size_t>(y) * static_cast<size_t>(g.vw) + static_cast<size_t>(x)]; }
+// Edge between column x-1 and x on row y / between row y-1 and y on column x.
+bool VEdge(int x, int y) { return x >= 1 && x < g.vw && y >= 0 && y < g.vh && Differs(Px(x - 1, y), Px(x, y)); }
+bool HEdge(int x, int y) { return y >= 1 && y < g.vh && x >= 0 && x < g.vw && Differs(Px(x, y - 1), Px(x, y)); }
+
+// Is there a straight edge of at least kMinLine through (x,y)? Gaps of up to 2 px are bridged.
+bool LineThrough(bool vertical, int x, int y, const RECT& w) {
+    auto edge = [&](int i) { return vertical ? VEdge(x, i) : HEdge(i, y); };
+    const int c = vertical ? y : x, lo = vertical ? w.top : w.left, hi = vertical ? w.bottom : w.right;
+    int n = 1, gap = 0;
+    for (int i = c - 1; i >= lo && n < kMinLine; --i) {
+        if (edge(i)) { ++n; gap = 0; } else if (++gap > 2) break;
+    }
+    gap = 0;
+    for (int i = c + 1; i < hi && n < kMinLine; ++i) {
+        if (edge(i)) { ++n; gap = 0; } else if (++gap > 2) break;
+    }
+    return n >= kMinLine;
+}
+
+// Next long edge from `from` stepping by `dir` (+1/-1) inside w; -1 when none.
+int NextLine(bool vertical, int from, int dir, POINT p, const RECT& w) {
+    const int lo = vertical ? w.left + 1 : w.top + 1, hi = vertical ? w.right - 1 : w.bottom - 1;
+    for (int i = from; i >= lo && i <= hi; i += dir) {
+        const bool e = vertical ? VEdge(i, p.y) : HEdge(p.x, i);
+        if (e && (vertical ? LineThrough(true, i, p.y, w) : LineThrough(false, p.x, i, w))) return i;
+    }
+    return -1;
+}
+
+// At least 80% of a side (±1 px for anti-aliasing) is an edge.
+bool SideCovered(bool vertical, int at, int from, int to) {
+    if (to - from < 1) return false;
+    int hit = 0;
+    for (int i = from; i < to; ++i) {
+        if (vertical ? (VEdge(at - 1, i) || VEdge(at, i) || VEdge(at + 1, i)) : (HEdge(i, at - 1) || HEdge(i, at) || HEdge(i, at + 1))) ++hit;
+    }
+    return hit * 10 >= (to - from) * 8;
+}
+
+// Receipts, cards, dialogs: the smallest box of long straight edges around p, or an empty rect.
+RECT DetectBox(POINT p, const RECT& w) {
+    if (!g.bits || !PtInRect(&w, p)) return RECT{};
+    int l = NextLine(true, p.x, -1, p, w), r = NextLine(true, p.x + 1, 1, p, w);
+    int t = NextLine(false, p.y, -1, p, w), b = NextLine(false, p.y + 1, 1, p, w);
+    for (int attempt = 0; attempt < 6 && l >= 0 && r >= 0 && t >= 0 && b >= 0; ++attempt) {
+        if (r - l < 40 || b - t < 24) return RECT{};
+        if (!SideCovered(true, l, t, b)) { l = NextLine(true, l - 1, -1, p, w); continue; }
+        if (!SideCovered(true, r, t, b)) { r = NextLine(true, r + 1, 1, p, w); continue; }
+        if (!SideCovered(false, t, l, r)) { t = NextLine(false, t - 1, -1, p, w); continue; }
+        if (!SideCovered(false, b, l, r)) { b = NextLine(false, b + 1, 1, p, w); continue; }
+        const long long area = static_cast<long long>(r - l) * (b - t);
+        const long long winArea = static_cast<long long>(w.right - w.left) * (w.bottom - w.top);
+        if (area * 10 >= winArea * 9) return RECT{};  // that is just the window itself
+        return RECT{ l, t, r, b };
+    }
+    return RECT{};
+}
+
+void UpdateHover(POINT p) {
+    g.hasHover = false;
+    if (!SmartDetect() || !g.winScanned) return;
+    for (const RECT& w : g.winRects) {
+        if (!PtInRect(&w, p)) continue;
+        const uint32_t key = (static_cast<uint32_t>(p.x / 8) & 0xFFFF) | (static_cast<uint32_t>(p.y / 8) << 16);
+        auto it = g.boxCache.find(key);
+        if (it == g.boxCache.end()) {
+            if (g.boxCache.size() > 8192) g.boxCache.clear();
+            it = g.boxCache.emplace(key, DetectBox(POINT{ (p.x / 8) * 8 + 4, (p.y / 8) * 8 + 4 }, w)).first;
+        }
+        g.hover = IsRectEmpty(&it->second) ? w : it->second;
+        if (!PtInRect(&g.hover, p)) g.hover = w;
+        g.hasHover = true;
+        return;
+    }
+}
+
+bool HoverShown() {
+    return g.hasHover && (!g.hasSel || (g.drag == Drag::Create && !g.moved));
+}
+
 // ---------------------------------------------------------------- drawing
 
 void DrawTint() {
     ID2D1SolidColorBrush* tint = B(theme::Tint, theme::TintAlpha);
     const float W = static_cast<float>(g.vw), H = static_cast<float>(g.vh);
-    if (!SelUsable()) {
+    const bool hover = !SelUsable() && HoverShown();
+    if (!SelUsable() && !hover) {
         g.rt->FillRectangle(gfx::R(0, 0, W, H), tint);
         return;
     }
-    const float l = static_cast<float>(g.sel.left), t = static_cast<float>(g.sel.top);
-    const float r = static_cast<float>(g.sel.right), b = static_cast<float>(g.sel.bottom);
+    const RECT& k = hover ? g.hover : g.sel;
+    const float l = static_cast<float>(k.left), t = static_cast<float>(k.top);
+    const float r = static_cast<float>(k.right), b = static_cast<float>(k.bottom);
     g.rt->FillRectangle(gfx::R(0, 0, W, t), tint);
     g.rt->FillRectangle(gfx::R(0, b, W, H), tint);
     g.rt->FillRectangle(gfx::R(0, t, l, b), tint);
     g.rt->FillRectangle(gfx::R(r, t, W, b), tint);
+    if (hover) {  // smart-detect highlight: translucent fill + crisp border
+        const float sw = 2.0f * ScaleAt(g.mouse);
+        g.rt->FillRectangle(gfx::R(l, t, r, b), B(theme::Accent, 0.10f));
+        g.rt->DrawRectangle(gfx::R(l + sw * 0.5f, t + sw * 0.5f, r - sw * 0.5f, b - sw * 0.5f), B(theme::Accent), sw);
+    }
 }
 
 void DrawAnnotations() {
@@ -1400,6 +1556,14 @@ void Paint() {
 
 // ---------------------------------------------------------------- actions
 
+// Esc / right-click / Cancel: close silently and hand focus back to the app the user was in.
+void Cancel() {
+    if (!g.hwnd) return;
+    g.cancelled = true;
+    if (!App_Headless() && g.prevFg && IsWindow(g.prevFg) && !IsIconic(g.prevFg)) SetForegroundWindow(g.prevFg);
+    Overlay_Close();
+}
+
 void ActionRecord() {
     if (!VideoSel()) return;
     const POINT tl = ToScreen(POINT{ g.sel.left, g.sel.top });
@@ -1521,7 +1685,7 @@ void RunDock(int id) {
         case DPin:   ActionPin(); return;
         case DSave:  ActionSave(); return;
         case DCopy:  ActionCopy(); return;
-        case DCancel: Overlay_Close(); return;
+        case DCancel: Cancel(); return;
         case DRecord: ActionRecord(); return;
         default: break;
         }
@@ -1607,6 +1771,7 @@ void OnDown(POINT p) {
         g.drag = Drag::Move;
         g.moveOff = POINT{ p.x - g.sel.left, p.y - g.sel.top };
     } else {
+        if (!g.hasSel) UpdateHover(p);
         const POINT c = ClampPt(p);
         g.drag = Drag::Create;
         g.anchor = c;
@@ -1671,6 +1836,7 @@ void OnMove(POINT p) {
         break;
     case Drag::None:
         g.dockHover = DockAt(p);
+        if (!g.hasSel) UpdateHover(p);
         break;
     }
     Invalidate();
@@ -1691,7 +1857,15 @@ void OnUp(POINT p) {
         ExtendStroke(p);
         FinishStroke();
     }
-    if (g.drag == Drag::Create && !g.moved) SelectMonitorAt(p);
+    if (g.drag == Drag::Create && !g.moved) {  // single click: the highlighted window / box, else the monitor
+        if (g.hasHover) {
+            g.sel = g.hover;
+            g.hasSel = true;
+        } else {
+            SelectMonitorAt(p);
+        }
+        g.hasHover = false;
+    }
     g.drag = Drag::None;
     if (g.hasSel && (SelW() < 2 || SelH() < 2)) g.hasSel = false;
     if (!g.hasSel) g.tool = Tool::None;
@@ -1792,7 +1966,7 @@ void OnKey(WPARAM vk) {
             Deselect();
             Invalidate();
         } else {
-            Overlay_Close();
+            Cancel();
         }
         break;
     case VK_RETURN: if (g.mode != OverlayMode::ColorPicker) ActionDefault(); break;
@@ -1853,7 +2027,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         else if (g.picked >= 0) Deselect();
         else if (g.tool != Tool::None) g.tool = Tool::None;
         else {
-            Overlay_Close();
+            Cancel();
             return 0;
         }
         Invalidate();
@@ -1909,7 +2083,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
 
+    case WM_MOUSEACTIVATE:
+        return MA_ACTIVATE;  // the first click both activates and draws / selects
+
     case WM_TIMER:
+        if (wParam == kTimerFocus) {
+            KillTimer(hwnd, kTimerFocus);
+            if (GetForegroundWindow() != hwnd) App_ForceForeground(hwnd);
+            return 0;
+        }
         if (wParam == kTimerCaret && (g.editing || g.popover == Pop::Emoji)) {
             g.caretOn = !g.caretOn;
             Invalidate();
@@ -1927,7 +2109,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;  // the overlay spans the whole virtual screen in physical pixels; never resize it
 
     case WM_DISPLAYCHANGE:
-        Overlay_Close();
+        Cancel();
         return 0;
 
     case WM_ERASEBKGND:
@@ -1942,11 +2124,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_CLOSE:
-        Overlay_Close();
+        Cancel();
         return 0;
 
     case WM_DESTROY: {
         KillTimer(hwnd, kTimerCaret);
+        KillTimer(hwnd, kTimerFocus);
         DiscardDevice();
         g.fPill.Reset(); g.fHex.Reset(); g.fDock.Reset(); g.fHint.Reset(); g.fEmoji.Reset(); g.fField.Reset();
         g.fontScale = 0.0f;
@@ -1976,8 +2159,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g.pickSections.shrink_to_fit();
         Emoji_Unload();
         Gif_ReleaseFrames();
+        ClearSmartDetect();
+        g.prevFg = nullptr;
         g.hwnd = nullptr;
-        PostMessageW(App_Host(), WM_APP_OVERLAY_DONE, 0, 0);
+        PostMessageW(App_Host(), WM_APP_OVERLAY_DONE, g.cancelled ? 1 : 0, 0);
         return 0;
     }
     }
@@ -2005,6 +2190,14 @@ bool Overlay_Open(OverlayMode mode) {
     if (!GrabScreens()) return false;
 
     g.mode = mode;
+    g.cancelled = false;
+    g.prevFg = GetForegroundWindow();
+    if (g.prevFg) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(g.prevFg, &pid);
+        if (pid == GetCurrentProcessId()) g.prevFg = nullptr;  // our own (hidden) main window never comes back
+    }
+    ScanWindows();
     g.hasSel = false;
     g.sel = RECT{};
     g.drag = Drag::None;
@@ -2021,10 +2214,12 @@ bool Overlay_Open(OverlayMode mode) {
     POINT cur;
     GetCursorPos(&cur);
     g.mouse = POINT{ cur.x - g.vx, cur.y - g.vy };
+    UpdateHover(g.mouse);
 
     g.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kClass, L"Owlshot Capture", WS_POPUP,
                              g.vx, g.vy, g.vw, g.vh, nullptr, nullptr, App_Instance(), nullptr);
     if (!g.hwnd) {
+        ClearSmartDetect();
         DeleteObject(g.dib);
         g.dib = nullptr;
         g.bits = nullptr;
@@ -2036,6 +2231,9 @@ bool Overlay_Open(OverlayMode mode) {
     if (!App_Headless()) ShowWindow(g.hwnd, SW_SHOW);
     UpdateWindow(g.hwnd);
     App_ForceForeground(g.hwnd);
+    if (!App_Headless()) {
+        SetTimer(g.hwnd, kTimerFocus, 60, nullptr);
+    }
     return true;
 }
 
@@ -2480,6 +2678,54 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
         if (closed - idle >= 2.0) ok = false;
     } else {
         fail(L"tools", L"could not open the capture overlay");
+    }
+
+    // Smart detect: window-rect cache built at open, inner box found on a synthetic receipt, all freed on close.
+    if (Overlay_Open(OverlayMode::Capture)) {
+        ++runs;
+        const RECT full{ 0, 0, g.vw, g.vh };
+        if (!g.winScanned) fail(L"smart-detect", L"window cache not initialised at open");
+        for (const RECT& r : g.winRects) {
+            RECT in{};
+            if (IsRectEmpty(&r) || !IntersectRect(&in, &r, &full) || !EqualRect(&in, &r)) {
+                fail(L"smart-detect", L"cached window rect empty or off-screen");
+                break;
+            }
+        }
+        const POINT c{ GetSystemMetrics(SM_CXSCREEN) / 2 - g.vx, GetSystemMetrics(SM_CYSCREEN) / 2 - g.vy };
+        const RECT win{ c.x - 300, c.y - 200, c.x + 300, c.y + 200 }, box{ c.x - 120, c.y - 80, c.x + 120, c.y + 80 };
+        auto put = [&](int x, int y, uint32_t v) { g.bits[static_cast<size_t>(y) * static_cast<size_t>(g.vw) + static_cast<size_t>(x)] = v; };
+        for (int y = win.top; y < win.bottom; ++y)
+            for (int x = win.left; x < win.right; ++x) {
+                const bool inBox = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+                const bool border = inBox && (x == box.left || x == box.right - 1 || y == box.top || y == box.bottom - 1);
+                put(x, y, border ? 0x808080u : inBox ? 0xFFFFFFu : 0xF0F0F0u);
+            }
+        for (int i = 0; i < 12; ++i)  // "text" strokes inside the receipt must not be taken for its edges
+            for (int y = c.y - 30; y < c.y - 18; ++y) put(c.x - 90 + i * 14, y, 0x202020u);
+        g.winRects.assign(1, win);
+        g.boxCache.clear();
+        const RECT got = DetectBox(POINT{ c.x + 3, c.y + 5 }, win);
+        if (std::abs(got.left - box.left) > 2 || std::abs(got.top - box.top) > 2 || std::abs(got.right - box.right) > 2 || std::abs(got.bottom - box.bottom) > 2)
+            fail(L"smart-detect", L"inner box (receipt) not detected");
+        UpdateHover(POINT{ c.x, c.y + 40 });
+        if (!g.hasHover || !EqualRect(&g.hover, &got)) fail(L"smart-detect", L"hover does not pick the inner box");
+        UpdateHover(POINT{ win.left + 20, win.top + 20 });
+        if (!g.hasHover || !EqualRect(&g.hover, &win)) fail(L"smart-detect", L"hover outside the box does not pick the window");
+        g.drag = Drag::Create;  // single click (no move) selects the highlighted rect
+        g.hasSel = true;
+        g.moved = false;
+        OnUp(POINT{ win.left + 20, win.top + 20 });
+        if (!g.hasSel || !EqualRect(&g.sel, &win)) fail(L"smart-detect", L"single click does not select the highlight");
+        Paint();
+        Overlay_Close();
+        if (g.winScanned || !g.winRects.empty() || g.winRects.capacity() != 0 || !g.boxCache.empty() || g.hasHover || g.prevFg)
+            fail(L"smart-detect", L"cache not cleared on close");
+        wchar_t sd[160];
+        swprintf_s(sd, L"  %s smart-detect: window cache init/clear, receipt box, hover + single-click select\n", ok ? L"ok  " : L"FAIL");
+        log += sd;
+    } else {
+        fail(L"smart-detect", L"could not open the capture overlay");
     }
 
     g_lang.store(savedLang);

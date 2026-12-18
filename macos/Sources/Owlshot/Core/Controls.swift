@@ -48,10 +48,41 @@ enum UIFactory {
 
     /// SF Symbol tinted with `color`, or nil when the symbol is missing on this macOS.
     static func symbol(_ name: String, size: CGFloat, color: NSColor, weight: NSFont.Weight = .medium) -> NSImage? {
+        if name == smileyName { return smiley(size: size, color: color) }
         guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
         let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         return base.withSymbolConfiguration(config)
+    }
+
+    /// Custom outline smiley for the Emoji tool: `face.smiling` in palette mode fills its face layer and reads as a
+    /// plain white disc in the dock, so it is drawn by hand in the same monochrome line style as the other tools.
+    static let smileyName = "owlshot.smiley"
+
+    static func smiley(size: CGFloat, color: NSColor) -> NSImage {
+        let side = (size * 1.2).rounded()
+        let rgb = color.usingColorSpace(.sRGB) ?? NSColor.white
+        let (r, g, b, a) = (rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent)   // plain values: Sendable
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            let w = rect.width
+            let line = max(1.4, w * 0.09)
+            let ink = NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+            ink.setStroke()
+            ink.setFill()
+            let face = NSBezierPath(ovalIn: rect.insetBy(dx: line / 2 + 0.5, dy: line / 2 + 0.5))
+            face.lineWidth = line
+            face.stroke()
+            let eye = w * 0.12
+            for x in [w * 0.36, w * 0.64] {
+                NSBezierPath(ovalIn: NSRect(x: x - eye / 2, y: w * 0.60 - eye / 2, width: eye, height: eye)).fill()
+            }
+            let smile = NSBezierPath()
+            smile.appendArc(withCenter: NSPoint(x: w / 2, y: w * 0.52), radius: w * 0.24, startAngle: 205, endAngle: 335)
+            smile.lineWidth = line
+            smile.lineCapStyle = .round
+            smile.stroke()
+            return true
+        }
     }
 }
 

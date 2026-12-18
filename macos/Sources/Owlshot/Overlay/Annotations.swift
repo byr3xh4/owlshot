@@ -17,7 +17,7 @@ enum AnnotationTool: Int, CaseIterable {
         case .text: return "textformat"
         case .highlighter: return "highlighter"
         case .pixelate: return "checkerboard.rectangle"
-        case .stamp, .sticker: return "face.smiling"
+        case .stamp, .sticker: return UIFactory.smileyName
         case .step: return "1.circle"
         case .spotlight: return "rectangle.dashed"
         case .magnifier: return "plus.magnifyingglass"

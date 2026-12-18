@@ -190,6 +190,7 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_APP_OVERLAY_DONE:
+        if (wParam) g_restoreMain = false;  // cancelled (Esc / right-click): stay in the tray, keep the user's app in front
         if (g_restoreMain && !g_exiting) {
             g_restoreMain = false;
             MainWindow_Show();
@@ -332,6 +333,19 @@ void App_ForceForeground(HWND hwnd) {
     BringWindowToTop(hwnd);
     SetFocus(hwnd);
     if (attach) AttachThreadInput(fgThread, me, FALSE);
+    if (GetForegroundWindow() != hwnd) {
+        // Hotkeys caught by the low-level hook (PrtSc) grant no foreground right. A synthetic Alt tap makes this
+        // process the last input receiver, which lifts the foreground lock, so the first click is not eaten.
+        INPUT in[2]{};
+        in[0].type = INPUT_KEYBOARD;
+        in[0].ki.wVk = VK_MENU;
+        in[1] = in[0];
+        in[1].ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(2, in, sizeof(INPUT));
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+        SetFocus(hwnd);
+    }
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
