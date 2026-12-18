@@ -249,6 +249,9 @@ final class HotkeyCenter {
             fnMonitors.append(global)
         }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
+            // A focused text editor (OCR editor, search fields) gets every key untouched.
+            let editing = MainActor.assumeIsolated { NSApp.keyWindow?.firstResponder is NSTextView }
+            if editing { return event }
             let consumed = MainActor.assumeIsolated { HotkeyCenter.shared.handleFn(event) }
             return consumed ? nil : event
         }) {

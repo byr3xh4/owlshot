@@ -20,8 +20,14 @@ final class OcrEditorWindow: NSObject, NSWindowDelegate {
         root = FlippedView()
         textView = EditorTextView()
         scroll = NSScrollView()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: OcrEditorWindow.minWidth, height: OcrEditorWindow.height),
-                          styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
+        // Non-activating panel: it becomes key (Backspace, Return, arrows, ⌘ shortcuts reach the text view) even when
+        // macOS declines to activate this menu bar app.
+        let panel = OcrEditorPanel(contentRect: NSRect(x: 0, y: 0, width: OcrEditorWindow.minWidth, height: OcrEditorWindow.height),
+                                   styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView, .nonactivatingPanel],
+                                   backing: .buffered, defer: false)
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        window = panel
         super.init()
         window.isReleasedWhenClosed = false
         window.titlebarAppearsTransparent = true
@@ -51,7 +57,10 @@ final class OcrEditorWindow: NSObject, NSWindowDelegate {
         textView.autoresizingMask = [.width]
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
-        textView.string = text
+        textView.string = OcrText.normalize(text)
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
         textView.onEscape = { [weak self] in self?.close() }
         scroll.documentView = textView
 
@@ -178,9 +187,33 @@ final class OcrEditorWindow: NSObject, NSWindowDelegate {
     }
 }
 
+/// Titled panel that always takes key status (the editor must receive typing).
+final class OcrEditorPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
 /// Text view that closes the editor on Esc (instead of opening completions).
 final class EditorTextView: NSTextView {
     var onEscape: (() -> Void)?
+
+    /// A menu bar app has no Edit menu, so ⌘A / ⌘C / ⌘V / ⌘X / ⌘Z / ⇧⌘Z are routed here by hand.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard window?.firstResponder === self, mods == .command || mods == [.command, .shift] else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch (event.charactersIgnoringModifiers?.lowercased() ?? "", mods.contains(.shift)) {
+        case ("a", false): selectAll(nil)
+        case ("c", false): copy(nil)
+        case ("v", false): paste(nil)
+        case ("x", false): cut(nil)
+        case ("z", false): undoManager?.undo()
+        case ("z", true): undoManager?.redo()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()

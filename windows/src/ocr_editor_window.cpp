@@ -137,11 +137,11 @@ std::wstring JoinLines(const std::wstring& t) {
     return out;
 }
 
-// Collapses runs of spaces/tabs, trims every line and squeezes runs of blank lines into one.
+// Collapses runs of spaces/tabs on each line into one space, trims every line and drops every blank
+// (empty or whitespace-only) line so lines sit tightly stacked (macOS `OcrText.cleanSpaces`).
 std::wstring CleanSpaces(const std::wstring& t) {
     std::wstring out;
-    bool pendingBlank = false;
-    for (const std::wstring& raw : SplitLines(t)) {
+    for (const std::wstring& raw : SplitLines(ToLf(t))) {
         std::wstring line;
         bool space = false;
         for (wchar_t c : raw) {
@@ -153,12 +153,8 @@ std::wstring CleanSpaces(const std::wstring& t) {
             space = false;
             line.push_back(c);
         }
-        if (line.empty()) {
-            pendingBlank = !out.empty();
-            continue;
-        }
-        if (!out.empty()) out += pendingBlank ? L"\n\n" : L"\n";
-        pendingBlank = false;
+        if (line.empty()) continue;
+        if (!out.empty()) out += L'\n';
         out += line;
     }
     return out;
@@ -517,8 +513,17 @@ bool RegisterOnce() {
 
 } // namespace
 
+std::wstring OcrEditor_Normalize(const std::wstring& text) {
+    std::wstring t = ToLf(text);
+    for (wchar_t& c : t)
+        if (c == 0x00A0) c = L' ';
+    return t;
+}
+
+std::wstring OcrEditor_CleanSpaces(const std::wstring& text) { return CleanSpaces(text); }
+
 void OcrEditor_Show(const std::wstring& text) {
-    const std::wstring crlf = ToCrLf(ToLf(text));
+    const std::wstring crlf = ToCrLf(OcrEditor_Normalize(text));
     if (g.hwnd) {  // a newer extraction replaces the text of the open editor
         SetWindowTextW(g.edit, crlf.c_str());
         g.emptyResult = text.empty();

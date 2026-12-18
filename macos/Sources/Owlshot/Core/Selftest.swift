@@ -722,7 +722,12 @@ enum SelfTest {
         }
 
         r.check("ocr", "join lines", OcrText.joinLines("exam-\nple line\nnext\n\npara") == "example line next\n\npara")
-        r.check("ocr", "clean spaces", OcrText.cleanSpaces("  a   b \n\n\n c\t\td  ") == "a b\n\nc d")
+        r.check("ocr", "clean spaces", OcrText.cleanSpaces("  a   b \n\n\n c\t\td  ") == "a b\nc d")
+        let messy = "  Total:\t\t 1\u{00A0}250  TL \r\n\r\n   \r\nDate:   18.12.2026\rNo:\u{00A0}\u{00A0}42\n\n\t\n"
+        let cleaned = OcrText.cleanSpaces(messy)
+        r.check("ocr", "clean spaces: tabs, NBSP, CRLF / CR, blank lines", cleaned == "Total: 1 250 TL\nDate: 18.12.2026\nNo: 42",
+                cleaned.debugDescription)
+        r.check("ocr", "normalize on load (CRLF / CR / NBSP)", OcrText.normalize("a\u{00A0}b\r\nc\rd") == "a b\nc\nd")
         r.check("ocr", "Turkish case mapping", OcrText.upper("istanbul ılık", .tr) == "İSTANBUL ILIK"
                     && OcrText.lower("İSTANBUL", .tr) == "istanbul")
 

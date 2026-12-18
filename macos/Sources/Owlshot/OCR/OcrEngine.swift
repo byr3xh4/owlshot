@@ -104,15 +104,23 @@ enum OcrText {
         }.joined(separator: "\n\n")
     }
 
-    /// Collapses runs of spaces and tabs, trims every line and keeps at most one blank line.
+    /// Text as it enters the editor: `\r\n` / `\r` become `\n`, non-breaking spaces become plain spaces
+    /// (Windows `OcrEditor_Normalize`).
+    static func normalize(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    /// Collapses runs of spaces / tabs on each line into one space, trims every line and drops every blank
+    /// (empty or whitespace-only) line, so lines sit tightly stacked (Windows `OcrEditor_CleanSpaces`).
     static func cleanSpaces(_ text: String) -> String {
+        let blanks: Set<Character> = [" ", "\t", "\u{00A0}", "\u{3000}", "\u{0C}", "\u{0B}"]
         var lines: [String] = []
-        for raw in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
-            let collapsed = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
-            if collapsed.isEmpty, lines.last?.isEmpty ?? true { continue }
-            lines.append(collapsed)
+        for raw in normalize(text).components(separatedBy: "\n") {
+            let collapsed = raw.split(whereSeparator: { blanks.contains($0) }).joined(separator: " ")
+            if !collapsed.isEmpty { lines.append(collapsed) }
         }
-        while lines.last?.isEmpty == true { lines.removeLast() }
         return lines.joined(separator: "\n")
     }
 

@@ -286,6 +286,13 @@ void TestOcr() {
     g_ocr.reset();
     Ocr_Join();
 
+    // Editor text utilities (macOS: same samples).
+    Check(OcrEditor_CleanSpaces(L"  a   b \n\n\n c\t\td  ") == L"a b\nc d", L"Clean Spaces: collapse + trim + drop blank lines");
+    Check(OcrEditor_CleanSpaces(L"  Total:\t\t 1\u00A0" L"250  TL \r\n\r\n   \r\nDate:   18.12.2026\rNo:\u00A0\u00A0" L"42\n\n\t\n") ==
+              L"Total: 1 250 TL\nDate: 18.12.2026\nNo: 42",
+          L"Clean Spaces: tabs, NBSP, CRLF / CR, blank lines");
+    Check(OcrEditor_Normalize(L"a\u00A0" L"b\r\nc\rd") == L"a b\nc\nd", L"OCR editor normalizes text on load (CRLF / CR / NBSP)");
+
     OcrEditor_Show(text.empty() ? L"Owlshot" : text);
     Check(OcrEditor_IsOpen() && FindOwn(L"Owlshot.OcrEditor") && !IsWindowVisible(FindOwn(L"Owlshot.OcrEditor")),
           L"OCR editor created hidden");
