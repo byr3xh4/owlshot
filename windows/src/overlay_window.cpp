@@ -1852,11 +1852,7 @@ void OnUp(POINT p) {
         g.handle = -1;
         g.drag = Drag::None;
     }
-    if (GetCapture() == g.hwnd) ReleaseCapture();
-    if (g.drag == Drag::Draw) {
-        ExtendStroke(p);
-        FinishStroke();
-    }
+    // Before ReleaseCapture: its WM_CAPTURECHANGED resets g.drag, which would turn a click into a no-op.
     if (g.drag == Drag::Create && !g.moved) {  // single click: the highlighted window / box, else the monitor
         if (g.hasHover) {
             g.sel = g.hover;
@@ -1865,7 +1861,14 @@ void OnUp(POINT p) {
             SelectMonitorAt(p);
         }
         g.hasHover = false;
+        g.drag = Drag::None;
     }
+    if (g.drag == Drag::Draw) {  // same reason: finish the stroke with the release point while the drag is live
+        ExtendStroke(p);
+        FinishStroke();
+        g.drag = Drag::None;
+    }
+    if (GetCapture() == g.hwnd) ReleaseCapture();
     g.drag = Drag::None;
     if (g.hasSel && (SelW() < 2 || SelH() < 2)) g.hasSel = false;
     if (!g.hasSel) g.tool = Tool::None;
@@ -2712,9 +2715,11 @@ bool Overlay_SelfTest(std::wstring& log, Image& composed) {
         if (!g.hasHover || !EqualRect(&g.hover, &got)) fail(L"smart-detect", L"hover does not pick the inner box");
         UpdateHover(POINT{ win.left + 20, win.top + 20 });
         if (!g.hasHover || !EqualRect(&g.hover, &win)) fail(L"smart-detect", L"hover outside the box does not pick the window");
-        g.drag = Drag::Create;  // single click (no move) selects the highlighted rect
+        g.drag = Drag::Create;  // single click (no move) selects the highlighted rect, with real mouse capture
         g.hasSel = true;
         g.moved = false;
+        g.sel = RECT{ win.left + 20, win.top + 20, win.left + 20, win.top + 20 };
+        SetCapture(g.hwnd);
         OnUp(POINT{ win.left + 20, win.top + 20 });
         if (!g.hasSel || !EqualRect(&g.sel, &win)) fail(L"smart-detect", L"single click does not select the highlight");
         Paint();
