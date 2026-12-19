@@ -42,7 +42,6 @@ HWND g_host = nullptr;
 HICON g_iconSmall = nullptr;
 HICON g_iconLarge = nullptr;
 OverlayMode g_pendingMode = OverlayMode::Capture;
-bool g_restoreMain = false;
 bool g_exiting = false;
 bool g_headless = false;  // --selftest
 RECT g_recordRect{};
@@ -52,16 +51,16 @@ void ReportHotkeyFailures(const std::wstring& failed) {
     App_Toast(T(S::ToastHotkeyFailTitle), std::wstring(T(S::ToastHotkeyFailText)) + failed);
 }
 
+// The main window never comes back on its own after a capture (done or cancelled): a capture started from it
+// closes it to the tray, and only an explicit tray click / relaunch opens it again (parity with macOS).
 void BeginOverlay(OverlayMode mode) {
     if (Overlay_IsOpen()) return;
     if (MainWindow_IsVisible()) {
-        g_restoreMain = true;
         g_pendingMode = mode;
-        MainWindow_Hide(false);
+        MainWindow_Hide(true);
         SetTimer(g_host, kTimerDeferredCapture, kCaptureDelayMs, nullptr);
         return;
     }
-    g_restoreMain = false;
     if (!Overlay_Open(mode)) App_TrimMemory();
 }
 
@@ -190,11 +189,7 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_APP_OVERLAY_DONE:
-        if (wParam) g_restoreMain = false;  // cancelled (Esc / right-click): stay in the tray, keep the user's app in front
-        if (g_restoreMain && !g_exiting) {
-            g_restoreMain = false;
-            MainWindow_Show();
-        }
+        // Done or cancelled: stay in the tray, the user's app keeps the foreground.
         App_TrimMemory();
         return 0;
 
@@ -245,10 +240,7 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         if (wParam == kTimerDeferredCapture) {
             KillTimer(hwnd, kTimerDeferredCapture);
-            if (!Overlay_Open(g_pendingMode) && g_restoreMain) {
-                g_restoreMain = false;
-                MainWindow_Show();
-            }
+            if (!Overlay_Open(g_pendingMode)) App_TrimMemory();
         }
         return 0;
 
@@ -271,16 +263,6 @@ LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-bool HasArg(const wchar_t* arg) {
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool found = false;
-    for (int i = 1; argv && i < argc; ++i)
-        if (_wcsicmp(argv[i], arg) == 0) found = true;
-    LocalFree(argv);
-    return found;
 }
 
 } // namespace
@@ -318,7 +300,6 @@ HICON App_Icon(bool large) { return large ? g_iconLarge : g_iconSmall; }
 bool App_Headless() { return g_headless; }
 
 void App_BeginRecording(RECT screenRect) {
-    g_restoreMain = false;  // keep our own window out of the video
     g_recordRect = screenRect;
     SetTimer(g_host, kTimerStartRecording, kRecordDelayMs, nullptr);
 }
@@ -433,8 +414,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         ReportHotkeyFailures(Hotkeys_Install(g_host));
         if (Cfg().checkUpdates) SetTimer(g_host, kTimerUpdateCheck, kUpdateCheckDelayMs, nullptr);
 
-        if (HasArg(L"--tray")) App_TrimMemory();
-        else MainWindow_Show(static_cast<int>(Page::Capture));
+        App_TrimMemory();  // always starts quietly in the tray: the main window opens only on an explicit click
 
         MSG msg;
         while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

@@ -40,6 +40,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let failedSource: () -> Set<HotkeyAction>
     private let recorder: HotkeyRecorder
     private var chips: [HotkeyAction: PillButton] = [:]
+    /// Runs once the window has closed (the app drops its reference).
+    var onClose: (@MainActor () -> Void)?
 
     /// Shortcut pickers on the Shortcuts page (selftest).
     var shortcutCount: Int { chips.count }
@@ -105,6 +107,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if recorder.isRecording {
             recorder.cancel()
             app?.endHotkeyEdit()
+        }
+        // Released after the close finishes (never mid-callback), so the app idles in the menu bar.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.onClose?() }
         }
     }
 

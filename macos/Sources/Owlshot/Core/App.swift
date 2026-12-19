@@ -40,9 +40,9 @@ final class AppController: NSObject {
         if config.launchAtLogin != Autostart.isEnabled {
             store.update { $0.launchAtLogin = Autostart.isEnabled }
         }
+        // Starts quietly in the menu bar, first launch included: the main window opens only on an explicit click.
         if !config.hasLaunchedBefore {
             store.update { $0.hasLaunchedBefore = true }
-            showMain()
         }
         Updater.shared.onStateChange = { [weak self] in self?.mainWindow?.refresh() }
         if config.checkUpdates {
@@ -93,6 +93,15 @@ final class AppController: NSObject {
             Toast.shared.show(L(.permScreenTitle), L(.permScreenText), accent: Theme.coral)
             return
         }
+        // A capture started from the main window closes it to the menu bar (out of the freeze, never restored);
+        // the overlay opens once the window server has removed it (Windows `kCaptureDelayMs`).
+        if let main = mainWindow, main.window.isVisible {
+            main.window.close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                MainActor.assumeIsolated { AppController.shared.perform(action) }
+            }
+            return
+        }
         overlay.settings = OverlaySettings(saveFolder: config.saveFolder, copyOnSave: config.copyToClipboard)
         switch action {
         case .captureRegion:
@@ -118,9 +127,14 @@ final class AppController: NSObject {
     }
 
     func showMain() {
+        // Never during a capture / recording: only an explicit click from the idle menu bar opens it.
+        guard !overlay.isOpen, !isRecording else { return }
         if mainWindow == nil {
-            mainWindow = MainWindowController(app: self, config: { [weak self] in self?.config ?? .defaults },
+            let window = MainWindowController(app: self, config: { [weak self] in self?.config ?? .defaults },
                                               failed: { [weak self] in self?.failedHotkeys ?? [] })
+            // Released on close (minimal footprint), so nothing can bring a hidden main window back later.
+            window.onClose = { [weak self] in self?.mainWindow = nil }
+            mainWindow = window
         }
         mainWindow?.show()
     }
@@ -307,9 +321,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppController.shared.start()
     }
 
+    /// Relaunching the app (Finder / Spotlight) is an explicit open; `showMain` ignores it while a capture or
+    /// recording is running. Returning false keeps AppKit from un-hiding / ordering any other window itself.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         AppController.shared.showMain()
-        return true
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

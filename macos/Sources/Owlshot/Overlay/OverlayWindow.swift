@@ -105,8 +105,10 @@ final class OverlayController {
         let done = completion
         let previous = previousApp
         close()
-        if case .cancelled = result, let previous, !previous.isTerminated {
-            // Esc / right-click: back to the menu bar, focus stays with the app the user was in (no main window).
+        // Back to the menu bar after every result (cancel, copy, save, colour, OCR, record): focus returns to the app
+        // the user was in, so AppKit never promotes the main window to key. A new pin keeps focus; the OCR editor and
+        // video preview activate themselves when they open.
+        if !(NSApp.keyWindow is PinWindow), let previous, !previous.isTerminated {
             NSApp.yieldActivation(to: previous)
             _ = previous.activate(options: [])
         }
