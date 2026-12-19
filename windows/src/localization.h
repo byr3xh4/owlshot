@@ -155,6 +155,7 @@ enum class S : uint16_t {
     UpdFailed,
     UpdTryAgain,
     UpdClickToUpdate,
+    UpdBadChecksum,
     Count
 };
 
@@ -325,6 +326,8 @@ inline constexpr LocEntry kLoc[] = {
     { S::UpdTryAgain,           L"Check your internet connection and try again.",
                                 L"İnternet bağlantınızı kontrol edip tekrar deneyin." },
     { S::UpdClickToUpdate,      L"Click here to update.",                     L"Güncellemek için tıklayın." },
+    { S::UpdBadChecksum,        L"The download did not match the release's SHA-256 checksum. Nothing was changed.",
+                                L"İndirilen dosya sürümün SHA-256 sağlama toplamıyla eşleşmedi. Hiçbir şey değiştirilmedi." },
 };
 
 consteval bool LocTableIsComplete() {

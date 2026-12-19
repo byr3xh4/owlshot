@@ -19,6 +19,8 @@ Get the latest version from **[Releases → Latest](https://github.com/byr3xh4/o
 
 The builds are not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info → Run anyway"). On macOS, right-click the app and choose **Open** the first time.
 
+**Verify your download:** every release includes `SHA256SUMS.txt`. Compare it with `Get-FileHash Owlshot.exe` (Windows PowerShell) or `shasum -a 256 Owlshot-macOS.dmg` (macOS). The built-in updater checks the SHA-256 digest that GitHub reports for each file and refuses a download that does not match.
+
 ### Highlights
 
 - **Tiny footprint:** Windows idles in the tray at under 5 MB RAM. Heavy subsystems load only when needed.
@@ -79,6 +81,8 @@ En güncel sürüm **[Releases → Latest](https://github.com/byr3xh4/owlshot/re
 
 Uygulama ücretli bir sertifikayla imzalı değil. Windows'ta SmartScreen onay isteyebilir ("Ek bilgi → Yine de çalıştır"). macOS'ta ilk açılışta uygulamaya sağ tıklayıp **Aç**'ı seçin.
 
+**İndirdiğiniz dosyayı doğrulayın:** her sürümde bir `SHA256SUMS.txt` dosyası bulunur. Bu dosyayı `Get-FileHash Owlshot.exe` (Windows PowerShell) veya `shasum -a 256 Owlshot-macOS.dmg` (macOS) çıktısıyla karşılaştırın. Dahili güncelleyici, GitHub'ın her dosya için bildirdiği SHA-256 özetini denetler ve eşleşmeyen bir indirmeyi reddeder.
+
 ### Öne çıkanlar
 
 - **Çok düşük bellek kullanımı:** Windows'ta tepside boşta 5 MB'ın altında RAM kullanır. Ağır bileşenler yalnızca gerektiğinde yüklenir.
@@ -127,3 +131,9 @@ Bir `v*` tag'i push edildiğinde GitHub Actions (`.github/workflows/build-all.ym
 ## License / Lisans
 
 Released under the [MIT](LICENSE) License. · [MIT](LICENSE) lisansı ile yayınlanmıştır.
+
+## Disclaimer / Sorumluluk reddi
+
+**EN:** Owlshot is provided "AS IS", without warranty of any kind, express or implied. The authors are not liable for any claim, damages or data loss arising from its use. See [LICENSE](LICENSE) for the full terms.
+
+**TR:** Owlshot "OLDUĞU GİBİ" sunulur; açık ya da örtük hiçbir garanti verilmez. Yazarlar, kullanımından doğan hiçbir talep, zarar veya veri kaybından sorumlu tutulamaz. Tüm koşullar için [LICENSE](LICENSE) dosyasına bakın.

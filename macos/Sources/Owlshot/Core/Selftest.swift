@@ -208,6 +208,7 @@ enum SelfTest {
             { "name": "Owlshot.exe", "size": 111,
               "browser_download_url": "https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe" },
             { "name": "Owlshot-macOS.zip", "label": null, "uploader": { "login": "x" }, "size": 523776,
+              "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
               "browser_download_url": "https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot-macOS.zip" }
           ],
           "body": "## What\\u2019s new\\r\\n- \\"Quoted\\" \\u00c7\\u0131kt\\u0131 \\ud83e\\udd89\\r\\n"
@@ -217,6 +218,25 @@ enum SelfTest {
         r.check("update", "release JSON: tag -> version", release?.tag == "v9.8.7" && release?.version == "9.8.7")
         r.check("update", "release JSON: macOS zip asset picked", release?.assetURL?.lastPathComponent == "Owlshot-macOS.zip"
                     && release?.assetSize == 523776)
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        r.check("update", "release JSON: asset SHA-256 digest read (lowercase hex)", release?.sha256 == abc)
+        r.check("update", "SHA-256 (CryptoKit) matches the FIPS 180-2 test vectors", UpdateLogic.sha256(Data("abc".utf8)) == abc
+                    && UpdateLogic.sha256(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        // Untrusted assets: no digest, a malformed digest, or a non-GitHub url -> no download.
+        let link = #""browser_download_url": "https://github.com/byr3xh4/owlshot/releases/download/v9.9.9/Owlshot-macOS.zip""#
+        let bad: [String] = [
+            #"{"tag_name":"v9.9.9","assets":[{"name":"Owlshot-macOS.zip","size":5,"# + link + "}]}",
+            #"{"tag_name":"v9.9.9","assets":[{"name":"Owlshot-macOS.zip","size":5,"digest":"sha256:1234","# + link + "}]}",
+            #"{"tag_name":"v9.9.9","assets":[{"name":"Owlshot-macOS.zip","size":5,"digest":"sha256:\#(abc)","#
+                + #""browser_download_url":"https://evil.example/Owlshot-macOS.zip"}]}"#,
+        ]
+        r.check("update", "release JSON: asset without a valid SHA-256 digest or off GitHub refused",
+                bad.allSatisfy { json in
+                    let parsed = UpdateLogic.parseRelease(Data(json.utf8))
+                    return parsed != nil && parsed?.assetURL == nil && parsed?.sha256 == ""
+                })
+        r.check("update", "update API pinned by repository id (rename / name-squatting safe)",
+                UpdateLogic.apiURL?.path.hasPrefix("/repositories/") == true)
         r.check("update", "release JSON: notes unescaped", release?.notes == "## What\u{2019}s new\n- \"Quoted\" \u{C7}\u{131}kt\u{131} \u{1F989}")
         let none = UpdateLogic.parseRelease(Data(#"{"tag_name":"v1.0.1","assets":[],"body":null}"#.utf8))
         r.check("update", "release without a macOS asset", none != nil && none?.assetURL == nil && none?.notes == "")
@@ -253,6 +273,10 @@ enum SelfTest {
         pack.arguments = ["-c", "-k", "--keepParent", source.path, zip.path]
         let packed = staged && (try? pack.run()) != nil
         if packed { pack.waitUntilExit() }
+        let zipHash = packed ? UpdateLogic.sha256(file: zip) : nil
+        r.check("update", "SHA-256 of a file on disk: matches, missing file -> no hash",
+                zipHash != nil && zipHash == (try? Data(contentsOf: zip)).map { UpdateLogic.sha256($0) }
+                    && UpdateLogic.sha256(file: zip.appendingPathExtension("missing")) == nil)
         let unzipped = packed ? Updater.unzip(zip, into: work.appendingPathComponent("new", isDirectory: true)) : nil
         r.check("update", "zip extracted with ditto, bundle id verified", unzipped != nil)
 

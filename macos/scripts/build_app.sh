@@ -25,6 +25,8 @@ lipo "$BIN" -verify_arch arm64 x86_64
 echo "==> bundle"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Owlshot"
+# Drop debug + local symbols (object-file build paths of the CI runner); before codesign, which seals the binary.
+strip -S -x "$APP/Contents/MacOS/Owlshot"
 cp "$ROOT/Info.plist" "$APP/Contents/Info.plist"
 cp -R "$ROOT"/Resources/*.lproj "$APP/Contents/Resources/"
 # Shared emoji catalog (monorepo shared/, also embedded in the Windows exe).

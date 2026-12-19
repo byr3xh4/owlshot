@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// In-place updater fed by GitHub Releases (Windows `updater.cpp`): no Sparkle, only URLSession, `ditto` and `/bin/sh`.
 /// Flow: check → dialog → download `Owlshot-macOS.zip` to a temp folder → `ditto -x -k` → a tiny shell script waits for
@@ -10,11 +11,28 @@ struct UpdateRelease: Equatable {
     var notes = ""
     var assetURL: URL?
     var assetSize = 0
+    /// Asset "digest" from the API ("sha256:<hex>"), 64 lowercase hex chars.
+    var sha256 = ""
 }
 
 enum UpdateLogic {
-    static let apiURL = URL(string: "https://api.github.com/repos/byr3xh4/owlshot/releases/latest")
+    /// By numeric repository id (byr3xh4/owlshot = 1500495915), not owner/name: the id survives a user or repo rename
+    /// and can never be claimed by someone who registers a freed name (Windows `kUpdateApiUrl`).
+    static let apiURL = URL(string: "https://api.github.com/repositories/1500495915/releases/latest")
     static let assetName = "Owlshot-macOS.zip"
+    /// Only GitHub release downloads are fetched (they redirect to GitHub's own object storage).
+    static let downloadPrefix = "https://github.com/"
+
+    /// SHA-256 as 64 lowercase hex chars.
+    static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// SHA-256 of a file (memory-mapped; the update zip is a few MB); nil when it cannot be read.
+    static func sha256(file: URL) -> String? {
+        guard let data = try? Data(contentsOf: file, options: .alwaysMapped) else { return nil }
+        return sha256(data)
+    }
 
     /// "v1.2.3" → [1, 2, 3, 0]; nil when there is no leading number.
     static func parseVersion(_ text: String) -> [Int]? {
@@ -51,10 +69,14 @@ enum UpdateLogic {
         while let last = notes.last, last == "\n" || last == " " { notes.removeLast() }
         release.notes = notes
         let assets = (object["assets"] as? [[String: Any]]) ?? []
+        // No verifiable SHA-256 digest or a non-GitHub url: no download offered at all.
         if let asset = assets.first(where: { ($0["name"] as? String) == assetName }),
-           let link = asset["browser_download_url"] as? String, link.hasPrefix("https://"), let url = URL(string: link) {
+           let digest = asset["digest"] as? String, digest.hasPrefix("sha256:"),
+           case let hex = digest.dropFirst(7).lowercased(), hex.count == 64, hex.allSatisfy({ $0.isHexDigit && $0.isASCII }),
+           let link = asset["browser_download_url"] as? String, link.hasPrefix(downloadPrefix), let url = URL(string: link) {
             release.assetURL = url
             release.assetSize = (asset["size"] as? Int) ?? 0
+            release.sha256 = hex
         }
         return release
     }
@@ -206,7 +228,7 @@ final class Updater {
 
     private func download(_ release: UpdateRelease) {
         guard !isBusy else { return }
-        guard let url = release.assetURL else { return fail(.updNoAsset) }
+        guard let url = release.assetURL, !release.sha256.isEmpty else { return fail(.updNoAsset) }
         let bundle = Bundle.main.bundleURL
         guard UpdateLogic.canReplace(bundle) else { return fail(.updNoWrite) }
         let temp = FileManager.default.temporaryDirectory
@@ -218,20 +240,28 @@ final class Updater {
         }
         setBusy(true)
         Toast.shared.show(L(.updSection), L(.updDownloading), accent: Theme.coral)
-        let expected = release.assetSize
+        let expected = release.assetSize, digest = release.sha256
         URLSession.shared.downloadTask(with: url) { file, response, _ in
-            // Runs off the main thread: move, size-check and unzip here; the temp file vanishes after return.
+            // Runs off the main thread: move, size + SHA-256 check and unzip here; the temp file vanishes after return.
             var app: URL?
+            var badChecksum = false
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 200, let file {
                 let zip = temp.appendingPathComponent(UpdateLogic.assetName)
                 let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
                 if (try? FileManager.default.moveItem(at: file, to: zip)) != nil, size > 0, expected == 0 || size == expected {
-                    app = Updater.unzip(zip, into: temp.appendingPathComponent("new", isDirectory: true))
+                    // Corrupted / truncated / swapped download: refused before anything is unpacked.
+                    if UpdateLogic.sha256(file: zip) == digest {
+                        app = Updater.unzip(zip, into: temp.appendingPathComponent("new", isDirectory: true))
+                    } else {
+                        badChecksum = true
+                    }
                 }
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { Updater.shared.downloaded(app, temp: temp, bundle: bundle) }
+                MainActor.assumeIsolated {
+                    Updater.shared.downloaded(app, temp: temp, bundle: bundle, badChecksum: badChecksum)
+                }
             }
         }.resume()
     }
@@ -258,11 +288,11 @@ final class Updater {
         return app
     }
 
-    private func downloaded(_ app: URL?, temp: URL, bundle: URL) {
+    private func downloaded(_ app: URL?, temp: URL, bundle: URL, badChecksum: Bool) {
         setBusy(false)
         guard let app else {
             try? FileManager.default.removeItem(at: temp)
-            return fail(.updTryAgain)
+            return fail(badChecksum ? .updBadChecksum : .updTryAgain)
         }
         let script = temp.appendingPathComponent("update.sh")
         let text = UpdateLogic.helperScript(pid: ProcessInfo.processInfo.processIdentifier, newApp: app.path,

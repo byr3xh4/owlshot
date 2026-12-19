@@ -2,7 +2,7 @@
 Menu bar app: screenshot, annotate, pin, color pick, OCR, screen record. A native port of the Windows app in `../windows` (same features, palette, EN/TR strings, module split).
 
 ## Hard rules
-- Swift 5.10+ (SwiftPM, `Package.swift`), only system frameworks (AppKit, ScreenCaptureKit, Vision, AVFoundation, AVKit, Carbon hotkeys, ServiceManagement, CoreGraphics, ImageIO). No third-party packages.
+- Swift 5.10+ (SwiftPM, `Package.swift`), only system frameworks (AppKit, ScreenCaptureKit, Vision, AVFoundation, AVKit, Carbon hotkeys, ServiceManagement, CoreGraphics, ImageIO, CryptoKit for the updater SHA-256). No third-party packages.
 - **0 warnings, 0 errors**: the target builds with `-warnings-as-errors`. No force unwraps (`!`, `try!`); no deprecated API.
 - Min OS macOS 14 (Sonoma: `SCScreenshotManager`). Universal binary, arm64 + x86_64.
 - Menu bar app: `LSUIElement = true`, `NSApp.setActivationPolicy(.accessory)`, no Dock icon or main menu. One `NSStatusItem` with `OwlLogo.menuBarImage()` (template image). Windows open only on demand and are released on close.
@@ -19,10 +19,10 @@ Menu bar app: screenshot, annotate, pin, color pick, OCR, screen record. A nativ
 | UI | MainWindow: sidebar (Capture / Shortcuts / Video & Audio / Settings, as on Windows), 3 × 2 action cards + Quick Settings, six hotkey pickers, EN/TR, folder, switches | Core | `--selftest ui` |
 | Overlay | OverlayWindow (per display; modes capture, pin, colorPicker, ocr, video), Annotations, AnnotationDock, ColorPickerPopover, PinWindow | Core | `--selftest overlay` |
 | OCR | OcrEngine (Vision tr-TR + en-US), Quick OCR (clipboard) + OcrEditorWindow | Core, Overlay | `--selftest ocr` |
-| Update | Updater (URLSession, NSAlert, `ditto` unzip + `/bin/sh` swap script) | Core | `--selftest update` |
+| Update | Updater (URLSession, NSAlert, SHA-256 check of the API digest via CryptoKit, `ditto` unzip + `/bin/sh` swap script) | Core | `--selftest update` |
 | Video | VideoRecorder (SCStream → AVAssetWriter, H.264 + AAC MP4), RecordingPill, VideoPreviewWindow | Core, Overlay | `--selftest video` |
 
-Status: Core/UI/Overlay/OCR/Video [UNVERIFIED]. Mark a module [UNVERIFIED] when its code changes, [VERIFIED] once its gate passes.
+Status: Core/UI/Overlay/OCR/Video/Update [UNVERIFIED]. Mark a module [UNVERIFIED] when its code changes, [VERIFIED] once its gate passes.
 
 ## Build
 - `scripts/build_app.sh`: `swift build -c release --arch arm64 --arch x86_64`, bundles `build/Owlshot.app` (Info.plist, lproj), creates `AppIcon.icns` (`Owlshot --make-iconset` + `iconutil`), ad-hoc `codesign`, runs `--selftest all` (fail = stop), then builds `build/Owlshot-macOS.dmg` with `hdiutil`.

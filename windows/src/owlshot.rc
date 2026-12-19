@@ -25,6 +25,7 @@ BEGIN
             VALUE "FileDescription",  "Owlshot"
             VALUE "FileVersion",      OWLSHOT_VERSION_STR
             VALUE "InternalName",     "Owlshot"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 byr3xh4. MIT License."
             VALUE "OriginalFilename", "Owlshot.exe"
             VALUE "ProductName",      "Owlshot"
             VALUE "ProductVersion",   OWLSHOT_VERSION_STR

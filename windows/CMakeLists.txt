@@ -72,6 +72,7 @@ set_source_files_properties(src/owlshot.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CUR
 target_link_options(Owlshot PRIVATE
     /MANIFESTUAC:NO   # UAC level comes from src/app.manifest
     /DELAYLOAD:winhttp.dll   # loaded only while an update check / download runs
+    /DELAYLOAD:bcrypt.dll    # SHA-256 of a downloaded update only
     $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>
     $<$<CONFIG:MinSizeRel>:/LTCG /OPT:REF /OPT:ICF>
 )
@@ -101,6 +102,7 @@ target_link_libraries(Owlshot PRIVATE
     mfreadwrite
     mfuuid
     winhttp
+    bcrypt
     delayimp
 )
 

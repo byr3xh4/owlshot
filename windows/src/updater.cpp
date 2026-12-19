@@ -5,6 +5,7 @@
 #include "tray.h"
 #include "version.h"
 
+#include <bcrypt.h>
 #include <commctrl.h>
 #include <winhttp.h>
 #include <atomic>
@@ -202,6 +203,7 @@ struct CheckResult {
 
 struct DownloadResult {
     bool ok = false;
+    bool badChecksum = false;  // downloaded completely but the SHA-256 differs from the release digest
     std::wstring dir, exe;
 };
 
@@ -234,7 +236,11 @@ DWORD WINAPI DownloadThread(void* p) {
         r->ok = HttpGet(g_pending.assetUrl, nullptr, f, &got) && got > 0 &&
                 (g_pending.assetSize == 0 || got == g_pending.assetSize);
         CloseHandle(f);
-        if (r->ok) {  // must be a PE image
+        if (r->ok) {  // must match the release's SHA-256 digest exactly (corrupted / truncated / swapped file)
+            r->ok = !g_pending.sha256.empty() && Update_Sha256(r->exe) == g_pending.sha256;
+            r->badChecksum = !r->ok;
+        }
+        if (r->ok) {  // and be a PE image
             char mz[2] = {};
             DWORD read = 0;
             HANDLE h = CreateFileW(r->exe.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -428,15 +434,58 @@ bool Update_ParseRelease(const std::string& json, UpdateRelease& out) {
     if (assets != std::string::npos) {
         for (size_t p = FindKey(json, "name", assets); p != std::string::npos; p = FindKey(json, "name", p + 1)) {
             if (!ReadString(json, p, s) || s != kUpdateAssetName) continue;
-            std::string url;
-            if (ReadString(json, FindKey(json, "browser_download_url", p), url) && url.rfind("https://", 0) == 0) {
+            // browser_download_url closes each asset object, so this asset's digest sits between its name and its url.
+            const size_t urlAt = FindKey(json, "browser_download_url", p);
+            const size_t digestAt = FindKey(json, "digest", p);
+            std::string url, digest;
+            const bool hasDigest = digestAt < urlAt && ReadString(json, digestAt, digest) && digest.size() == 7 + 64 &&
+                                   digest.rfind("sha256:", 0) == 0 &&
+                                   digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos;
+            // No verifiable digest or a non-GitHub url: no download offered at all.
+            if (hasDigest && ReadString(json, urlAt, url) && url.rfind(kUpdateDownloadPrefix, 0) == 0) {
                 out.assetUrl = Wide(url);
+                out.sha256 = digest.substr(7);
+                for (char& c : out.sha256) c = static_cast<char>(c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c);
                 ReadNumber(json, FindKey(json, "size", p), out.assetSize);
             }
             break;
         }
     }
     return true;
+}
+
+std::string Update_Sha256(const std::wstring& path, std::string_view data) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0))) return {};
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    unsigned char digest[32] = {};
+    bool ok = BCRYPT_SUCCESS(BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0));
+    if (ok && path.empty()) {
+        ok = BCRYPT_SUCCESS(BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),
+                                           static_cast<ULONG>(data.size()), 0));
+    } else if (ok) {
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        ok = f != INVALID_HANDLE_VALUE;
+        char buf[65536];
+        for (DWORD got = 0; ok;) {
+            if (!ReadFile(f, buf, sizeof(buf), &got, nullptr)) ok = false;
+            else if (got == 0) break;
+            else ok = BCRYPT_SUCCESS(BCryptHashData(hash, reinterpret_cast<PUCHAR>(buf), got, 0));
+        }
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    }
+    ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(hash, digest, sizeof(digest), 0));
+    if (hash) BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok) return {};
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    for (unsigned char b : digest) {
+        hex += kHex[b >> 4];
+        hex += kHex[b & 15];
+    }
+    return hex;
 }
 
 std::string Update_HelperScript(DWORD pid, const std::wstring& newExe, const std::wstring& target,
@@ -549,7 +598,7 @@ void Update_OnMessage(WPARAM wParam, LPARAM lParam) {
         if (!r->ok) {
             DeleteFileW(r->exe.c_str());
             RemoveDirectoryW(r->dir.c_str());
-            Fail(S::UpdTryAgain);
+            Fail(r->badChecksum ? S::UpdBadChecksum : S::UpdTryAgain);
             return;
         }
         Install(*r);

@@ -51,7 +51,7 @@ enum S: CaseIterable {
     case toolRedo, toolSelect
     case updCheck, updChecking, updAuto, updAutoSub, updSection, updCurrentFmt, updAvailableFmt, updNow, updLater
     case updReleaseNotes, updUpToDate, updUpToDateFmt, updCheckFailed, updNoAsset, updNoWrite, updDownloading, updFailed
-    case updTryAgain, updClickToUpdate
+    case updTryAgain, updClickToUpdate, updBadChecksum
     // macOS additions
     case toolColorTitle, toolWidthTitle, eyedropperHint, chooseButton, frameRate, fpsFormat
     case recPause, recResume, recStop, recPaused, pvSaveAs, pvSavedText, ocrSaveTxt, ocrSavedText
@@ -216,6 +216,8 @@ enum S: CaseIterable {
         case .updTryAgain: return ("Check your internet connection and try again.", "İnternet bağlantınızı kontrol edip tekrar deneyin.")
         case .updClickToUpdate: return ("Choose Check for Updates in the menu bar to install it.",
                                         "Yüklemek için menü çubuğunda Güncellemeleri Denetle'yi seçin.")
+        case .updBadChecksum: return ("The download did not match the release's SHA-256 checksum. Nothing was changed.",
+                                      "İndirilen dosya sürümün SHA-256 sağlama toplamıyla eşleşmedi. Hiçbir şey değiştirilmedi.")
         case .toolColorTitle: return ("Color", "Renk")
         case .toolWidthTitle: return ("Width", "Kalınlık")
         case .eyedropperHint: return ("Press C to copy the color under the cursor", "İmlecin altındaki rengi kopyalamak için C")

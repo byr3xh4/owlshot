@@ -34,7 +34,7 @@ Windows tray app: screenshot, annotate, pin, color pick, OCR, screen record. One
 | MainUI | main_window | Core | `--selftest ui` | [VERIFIED] |
 | Overlay/Annotations/Pin/Toast | overlay_window, annotations, pin_window, toast_window | Core | `--selftest overlay` | [VERIFIED] |
 | OCR | ocr_engine, ocr_editor_window (+ overlay modes OcrQuick/OcrEditor) | Core, Overlay, Toast | `--selftest ocr` | [VERIFIED] |
-| Update | updater (WinHTTP delay-loaded, TaskDialog, `.bat` swap helper) | Core | `--selftest update` | [VERIFIED] |
+| Update | updater (WinHTTP + BCrypt delay-loaded, SHA-256 check of the API digest, TaskDialog, `.bat` swap helper) | Core | `--selftest update` | [VERIFIED] |
 | Video/Audio | recorder, recording_bar, recording_frame, video_preview_window | Core, Overlay | `--selftest video` | [VERIFIED] (after record+preview RAM settles ~12 MB: GPU driver/MF core) |
 
 Key flows: hotkey → `WM_HOTKEY` → `AppCmd` → `BeginOverlay(mode)`; OCR result → `WM_APP_OCR`; recorder → `WM_APP_RECORDER`.

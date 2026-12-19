@@ -1,0 +1,77 @@
+#!/bin/sh
+# Owlshot pre-push privacy & security gate (CLAUDE.md "Pre-Push Privacy, Security & Release Gate").
+# Scans every commit about to be pushed: added lines, file names, author/committer identity and messages.
+# Any match blocks the push. Never bypass with --no-verify; fix the content (or rewrite the commit) instead.
+# Manual dry run: tools/git-hooks/pre-push --range <rev-range>     (e.g. origin/main..HEAD, or --all)
+
+set -u
+ZERO=0000000000000000000000000000000000000000
+
+# Local user paths, secrets/tokens, webhooks, private keys, inline credentials.
+PATTERNS='[A-Za-z]:[\\/]+(Users|Documents and Settings)[\\/]+[A-Za-z0-9._-]
+/Users/[A-Za-z0-9._-]+/
+/home/[a-z_][a-z0-9_-]*/
+ghp_[A-Za-z0-9]{30,}
+gho_[A-Za-z0-9]{30,}
+ghs_[A-Za-z0-9]{30,}
+github_pat_[A-Za-z0-9_]{30,}
+AKIA[0-9A-Z]{16}
+AIza[0-9A-Za-z_-]{35}
+xox[abprs]-[A-Za-z0-9-]{10,}
+sk-[A-Za-z0-9_-]{32,}
+-----BEGIN [A-Z ]*PRIVATE KEY-----
+hooks\.slack\.com/services/
+discord(app)?\.com/api/webhooks/
+(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["'\'']?[[:space:]]*[:=][[:space:]]*["'\''][^"'\'' ]{8,}'
+
+# Files that must never be published.
+BADFILES='(^|/)\.env($|\.)|\.(pem|p12|pfx|key|keychain|mobileprovision)$|(^|/)settings\.local\.json$|(^|/)\.DS_Store$|(^|/)id_(rsa|ed25519)|\.(exe|dll|dmg|zip|pdb|obj)$'
+
+# Allowed identities (commit author/committer and e-mails in content).
+ALLOWED_MAIL='@users\.noreply\.github\.com$|^noreply@anthropic\.com$|@example\.(com|org)$'
+
+fail=0
+report() { printf 'pre-push BLOCKED: %s\n' "$1" >&2; fail=1; }
+
+scan_commits() {  # $@ = commit ids
+    for c in "$@"; do
+        short=$(git rev-parse --short "$c")
+        for who in "$(git log -1 --format=%ae "$c")" "$(git log -1 --format=%ce "$c")"; do
+            printf '%s\n' "$who" | grep -Eq "$ALLOWED_MAIL" || report "$short: identity e-mail '$who' is not a noreply address"
+        done
+        msg=$(git log -1 --format='%an%n%cn%n%B' "$c")
+        added=$(git show --format= --no-color --unified=0 --no-ext-diff "$c" | grep -E '^\+' | grep -vE '^\+\+\+ ')
+        files=$(git show --format= --name-only --diff-filter=AMR "$c")
+        hits=$(printf '%s\n%s\n' "$added" "$msg" | grep -nE -e "$PATTERNS")
+        [ -n "$hits" ] && report "$short: local path / secret / webhook pattern:
+$hits"
+        mails=$(printf '%s\n%s\n' "$added" "$msg" | grep -oE '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' |
+                grep -vE "$ALLOWED_MAIL" | sort -u)
+        [ -n "$mails" ] && report "$short: personal e-mail address(es): $mails"
+        badf=$(printf '%s\n' "$files" | grep -E "$BADFILES")
+        [ -n "$badf" ] && report "$short: forbidden file(s): $badf"
+    done
+}
+
+if [ "${1:-}" = "--range" ]; then
+    shift
+    if [ "${1:-}" = "--all" ]; then scan_commits $(git rev-list --all)
+    else scan_commits $(git rev-list "${1:?range}"); fi
+else
+    while read -r local_ref local_sha remote_ref remote_sha; do
+        [ "$local_sha" = "$ZERO" ] && continue  # deleting a ref
+        if [ "$remote_sha" = "$ZERO" ]; then
+            range=$(git rev-list "$local_sha" --not --remotes)
+        else
+            range=$(git rev-list "$remote_sha..$local_sha")
+        fi
+        [ -n "$range" ] && scan_commits $range
+    done
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "pre-push: fix the findings above (see CLAUDE.md Pre-Push gate). Push aborted." >&2
+    exit 1
+fi
+echo "pre-push: privacy & secret scan clean." >&2
+exit 0

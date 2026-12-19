@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read   # least privilege: only the release job below can write
 
 concurrency:
   group: build-all-${{ github.ref }}
@@ -112,6 +112,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release + upload assets
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -119,6 +121,16 @@ jobs:
           merge-multiple: true
 
       - run: ls -la dist
+
+      # SHA-256 of every published file, for manual verification (`sha256sum -c SHA256SUMS.txt`,
+      # `Get-FileHash`). The in-app updaters verify against the per-asset digest the GitHub API reports.
+      - name: SHA-256 checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum Owlshot.exe "Owlshot-${{ github.ref_name }}-win-x64.zip" Owlshot-macOS.zip Owlshot-macOS.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - name: Publish GitHub Release ${{ github.ref_name }} (latest)
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
@@ -133,3 +145,4 @@ jobs:
             dist/Owlshot-${{ github.ref_name }}-win-x64.zip
             dist/Owlshot-macOS.zip
             dist/Owlshot-macOS.dmg
+            dist/SHA256SUMS.txt

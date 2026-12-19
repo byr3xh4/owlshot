@@ -409,6 +409,7 @@ void TestUpdate() {
         "      \"size\": 111, \"browser_download_url\": \"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot-macOS.zip\" },\n"
         "    { \"url\": \"https://api.github.com/a/2\", \"name\" : \"Owlshot.exe\", \"label\": null, \"uploader\": { \"login\": \"x\", \"name\": null },\n"
         "      \"content_type\": \"application/x-msdownload\", \"size\": 523776,\n"
+        "      \"digest\": \"sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\",\n"
         "      \"browser_download_url\": \"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe\" }\n"
         "  ],\n"
         "  \"body\": \"## What\\u2019s new\\r\\n- \\\"Quoted\\\" \\u00c7\\u0131kt\\u0131 \\ud83e\\udd89\\r\\n- path C:\\\\x\\r\\n\"\n}\n";
@@ -417,6 +418,35 @@ void TestUpdate() {
     Check(parsed && rel.tag == L"v9.8.7" && rel.version == L"9.8.7", L"release JSON: tag_name -> version");
     Check(parsed && rel.assetUrl == L"https://github.com/byr3xh4/owlshot/releases/download/v9.8.7/Owlshot.exe" &&
           rel.assetSize == 523776, L"release JSON: Owlshot.exe asset url + size picked among assets");
+    Check(parsed && rel.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          L"release JSON: asset SHA-256 digest read (normalized to lowercase hex)");
+    Check(Update_Sha256(L"", "abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" &&
+          Update_Sha256(L"", "") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          L"SHA-256 (BCrypt) matches the FIPS 180-2 test vectors");
+    {
+        // Untrusted assets: no digest, a malformed digest, another asset's digest, or a non-GitHub url -> no download.
+        const char* bad[] = {
+            "{\"tag_name\":\"v9.9.9\",\"assets\":[{\"name\":\"Owlshot.exe\",\"size\":5,"
+            "\"browser_download_url\":\"https://github.com/byr3xh4/owlshot/releases/download/v9.9.9/Owlshot.exe\"}]}",
+            "{\"tag_name\":\"v9.9.9\",\"assets\":[{\"name\":\"Owlshot.exe\",\"size\":5,\"digest\":\"sha256:1234\","
+            "\"browser_download_url\":\"https://github.com/byr3xh4/owlshot/releases/download/v9.9.9/Owlshot.exe\"}]}",
+            "{\"tag_name\":\"v9.9.9\",\"assets\":[{\"name\":\"Owlshot.exe\",\"size\":5,"
+            "\"browser_download_url\":\"https://github.com/byr3xh4/owlshot/releases/download/v9.9.9/Owlshot.exe\"},"
+            "{\"name\":\"Owlshot-macOS.zip\",\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+            "\"browser_download_url\":\"https://github.com/byr3xh4/owlshot/releases/download/v9.9.9/Owlshot-macOS.zip\"}]}",
+            "{\"tag_name\":\"v9.9.9\",\"assets\":[{\"name\":\"Owlshot.exe\",\"size\":5,"
+            "\"digest\":\"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\","
+            "\"browser_download_url\":\"https://evil.example/Owlshot.exe\"}]}",
+        };
+        bool refused = true;
+        for (const char* j : bad) {
+            UpdateRelease u;
+            refused = refused && Update_ParseRelease(j, u) && u.assetUrl.empty() && u.sha256.empty();
+        }
+        Check(refused, L"release JSON: asset without a valid own SHA-256 digest or off GitHub refused");
+    }
+    Check(std::wstring_view(kUpdateApiUrl).find(L"/repositories/") != std::wstring_view::npos,
+          L"update API pinned by repository id (rename / name-squatting safe)");
     Check(parsed && rel.notes == L"## What\u2019s new\n- \"Quoted\" \u00C7\u0131kt\u0131 \U0001F989\n- path C:\\x",
           L"release JSON: notes unescaped (quotes, \\uXXXX, surrogate pair, CR removed)");
     UpdateRelease none;
@@ -442,6 +472,10 @@ void TestUpdate() {
     CreateDirectoryW(appDir.c_str(), nullptr);
     CreateDirectoryW(updDir.c_str(), nullptr);
     const bool staged = WriteAll(target, "OLD BUILD") && WriteAll(fresh, "MZ NEW BUILD");
+    // Downloaded-file check: the hash of the file on disk equals the in-memory hash; a one-byte change differs.
+    Check(staged && Update_Sha256(fresh) == Update_Sha256(L"", "MZ NEW BUILD") &&
+          Update_Sha256(target) != Update_Sha256(fresh) && Update_Sha256(fresh + L".missing").empty(),
+          L"SHA-256 of a file on disk: matches, detects a different file, missing file -> no hash");
 
     // A process that has already exited stands in for "this app".
     wchar_t sys[MAX_PATH];
